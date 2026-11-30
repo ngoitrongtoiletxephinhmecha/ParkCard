@@ -1,0 +1,45 @@
+# ParkSmart Card System — Hệ Thống Quản Lý Thẻ Thông Minh Khu Vui Chơi & Giải Trí
+
+Giải pháp tích hợp **Java Card 2.2.2 Applet (JCIDE)** + **Local PC/SC Backend Bridge (Node.js/TypeScript)** + **Web Frontend & 3D Card Studio (React/Vite/Tailwind)** phục vụ quản lý thẻ thông minh toàn diện tại khu vui chơi giải trí.
+
+## Cấu Trúc Monorepo
+
+```text
+project/
+├── applet/
+│   ├── src/parkcard/ParkCardApplet.java          # Applet Java Card 2.2.2 (AID: 112233445501)
+│   └── apdu-test-scripts/                        # Kịch bản /select, /send chạy trên JCIDE Debug Shell
+├── backend/
+│   └── src/
+│       ├── smartcard/
+│       │   ├── pcscBridge.ts                     # Kết nối Windows PC/SC (JAVACOS) & Hàng đợi APDU tuần tự
+│       │   ├── apduBuilder.ts                    # Đóng gói lệnh APDU & giải mã Status Word ISO 7816-4
+│       │   ├── cardCodec.ts                      # Mã hóa/Giải mã JSON <-> 128-Byte EEPROM + CRC-16
+│       │   ├── rsaVerifier.ts                    # Xác thực chữ ký RSA-1024 bằng node:crypto JWK (Sẵn sàng Mốc 2)
+│       │   └── mockCardSimulator.ts              # Giả lập thẻ ảo trong bộ nhớ khi CARD_MODE=mock
+│       ├── routes/                               # REST API cho 4 phân hệ nghiệp vụ
+│       ├── services/                             # Xử lý nghiệp vụ thẻ & kho dữ liệu mẫu
+│       ├── db/schema.prisma.example              # Khung CSDL SQLite/Prisma chuẩn bị sẵn cho Mốc 3
+│       └── server.ts                             # Express Server chạy tại http://localhost:3001
+├── frontend/
+│   └── src/
+│       ├── components/card/                      # SmartCardVisual (1.586:1 lật 2 mặt) & CardDesigner (PNG)
+│       ├── components/inspector/                 # ApduLogDrawer & CryptoInspectorPanel (128B Memory Map)
+│       └── pages/                                # Giao diện đầy đủ cho 4 Phân hệ nghiệp vụ
+└── docs/
+    ├── APDU_SPECIFICATION.md                     # Đặc tả tập lệnh APDU & Bố cục bộ nhớ 128-byte
+    └── DEMO_GUIDE_JCIDE.md                       # Hướng dẫn cấu hình JCIDE & kịch bản trình diễn
+```
+
+## Chạy Nhanh Dự Án
+
+```powershell
+# 1. Cài đặt dependencies cho toàn bộ workspace (chỉ cần chạy 1 lần)
+npm install
+
+# 2. Chạy Backend Bridge tại http://localhost:3001
+npm run dev:backend
+
+# 3. Mở terminal thứ 2 chạy Web Frontend tại http://localhost:5173
+npm run dev:frontend
+```

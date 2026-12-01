@@ -1,0 +1,51 @@
+# ==============================================================================
+# KỊCH BẢN TEST TAY TOÀN DIỆN GIAI ĐOẠN 1 TRÊN JCIDE DEBUG SHELL
+# Applet AID : 112233445501 (Package AID: 1122334455)
+# ==============================================================================
+
+# 1. Chọn ParkCardApplet
+/select 112233445501
+# Kỳ vọng: 9000
+
+# 2. Kiểm tra trạng thái thẻ trắng ban đầu (INS_GET_STATUS = 0x10)
+/send 8010000008
+# Kỳ vọng: 01 00 01 00 00 03 00 00 9000
+# Giải thích: Ver 1.0 | Stage 1 | pinInit=0 | pinValid=0 | tries=3 | dataInit=0 | locked=0
+
+# 3. Tạo mã PIN lần đầu "123456" (ASCII: 31 32 33 34 35 36) - INS_SETUP_PIN = 0x20
+/send 8020000006313233343536
+# Kỳ vọng: 9000 (Tự động mở phiên xác thực sau khi tạo PIN)
+
+# 4. Đọc lại trạng thái sau khi tạo PIN
+/send 8010000008
+# Kỳ vọng: 01 00 01 01 01 03 00 00 9000
+
+# 5. Ghi khối dữ liệu khách hàng 128-byte (Lc = 0x80 = 128 bytes) - INS_WRITE_DATA = 0x30
+# Header "PS" (5053), Status=01 (Active), Tier=03 (Gold VIP), CardID="PK-2026-0001", Name="Nguyễn Minh Anh", CRC16=0x6268
+/send 803000008050530103504B2D323032362D30303031000000004E677579E1BB856E204D696E6820416E68000000000000000000000000000000000000000131A55F303930383132333435360000000CF850000004E20135507F0302000E30373932303330303838393900000000000000000000000000000000000000000000000000016268
+# Kỳ vọng: 9000
+
+# 6. Đọc nhanh 20-byte Header công khai không cần PIN (P1 = 0x01) - INS_READ_DATA = 0x32
+/send 8032010014
+# Kỳ vọng: 50530103504B2D323032362D3030303100000000 9000
+
+# 7. Đọc đầy đủ khối 128-byte (P1 = 0x00, Le = 0x80) - INS_READ_DATA = 0x32
+/send 8032000080
+# Kỳ vọng: [128 bytes dữ liệu khớp hoàn toàn] 9000
+
+# 8. Đổi mã PIN từ "123456" sang "654321" (INS_CHANGE_PIN = 0x24)
+# Data = [06][313233343536][06][363534333231] (Lc = 0x0E = 14 bytes)
+/send 802400000E0631323334353606363534333231
+# Kỳ vọng: 9000
+
+# 9. Đăng xuất phiên PIN (INS_LOGOUT_PIN = 0x28) và thử đọc 128-byte khi chưa nhập PIN
+/send 8028000000
+# Kỳ vọng: 9000
+/send 8032000080
+# Kỳ vọng: 6982 (SW_SECURITY_STATUS_NOT_SATISFIED - Chưa xác thực PIN!)
+
+# 10. Xác thực lại bằng PIN mới "654321" (INS_VERIFY_PIN = 0x22)
+/send 8022000006363534333231
+# Kỳ vọng: 9000
+/send 8032000080
+# Kỳ vọng: [128 bytes dữ liệu] 9000

@@ -1,0 +1,41 @@
+# ==============================================================================
+# KỊCH BẢN DEMO KHÓA THẺ SAU 3 LẦN SAI PIN & ADMIN MỞ KHÓA (UNBLOCK)
+# Chạy nối tiếp sau script 01 (hoặc trên thẻ đã cài mã PIN)
+# ==============================================================================
+
+/select 112233445501
+
+# 1. Nhập sai PIN lần 1 ("000000" = 303030303030)
+/send 8022000006303030303030
+# Kỳ vọng: 63C2 (Sai PIN! Còn 2 lượt thử)
+
+# 2. Nhập sai PIN lần 2 ("111111" = 313131313131)
+/send 8022000006313131313131
+# Kỳ vọng: 63C1 (Sai PIN! Còn 1 lượt thử cuối)
+
+# 3. Nhập sai PIN lần 3 ("222222" = 323232323232)
+/send 8022000006323232323232
+# Kỳ vọng: 63C0 (Sai đủ 3 lần -> THẺ CHÍNH THỨC BỊ KHÓA!)
+
+# 4. Kiểm tra trạng thái thẻ sau khi khóa
+/send 8010000008
+# Kỳ vọng: 01 00 01 01 00 00 01 01 9000 (tries=00, locked=01)
+
+# 5. Thử nhập lại kể cả PIN ĐÚNG ("654321") khi thẻ đã bị khóa
+/send 8022000006363534333231
+# Kỳ vọng: 6983 (Authentication method blocked - Từ chối mọi nỗ lực nhập PIN!)
+
+# 6. Thử mở khóa bằng Admin Key SAI ("00000000")
+/send 80260000083030303030303030
+# Kỳ vọng: 6982 (Sai khóa Admin!)
+
+# 7. Admin mở khóa thành công bằng Master PUK "99999999" (3939393939393939)
+#    đồng thời đặt lại PIN mới "123456" (313233343536) -> Tổng Lc = 0x0E (14 bytes)
+/send 802600000E3939393939393939313233343536
+# Kỳ vọng: 9000 (Mở khóa thành công, khôi phục 3 lượt thử!)
+
+# 8. Đăng nhập lại với PIN mới "123456" và kiểm tra dữ liệu 128-byte vẫn nguyên vẹn 100%
+/send 8022000006313233343536
+# Kỳ vọng: 9000
+/send 8032000080
+# Kỳ vọng: [128 bytes dữ liệu khách hàng còn nguyên vẹn] 9000

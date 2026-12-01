@@ -1,0 +1,20 @@
+{
+  "name": "park-smartcard-system",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Monorepo Hệ thống Quản lý Thẻ thông minh Khu vui chơi & Giải trí (Java Card 2.2.2 + PC/SC Bridge + SQLite/Prisma + React Web)",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "npm run dev --workspace=backend",
+    "dev:frontend": "npm run dev --workspace=frontend",
+    "build:backend": "npm run build --workspace=backend",
+    "build:frontend": "npm run build --workspace=frontend",
+    "db:push": "npm run db:push --workspace=backend",
+    "db:seed": "npm run db:seed --workspace=backend",
+    "db:studio": "npm run db:studio --workspace=backend",
+    "typecheck": "npm run typecheck --workspace=backend && npm run typecheck --workspace=frontend"
+  }
+}

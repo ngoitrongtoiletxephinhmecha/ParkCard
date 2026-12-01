@@ -1,0 +1,44 @@
+# ==============================================================================
+# KỊCH BẢN TEST GIAI ĐOẠN 2 (MỐC 2 — MÃ HÓA AES-128 KEY-WRAP & XÁC THỰC RSA-1024)
+# Chạy trực tiếp trên JCIDE Debug Shell (Java Card 2.2.2)
+# ==============================================================================
+
+/select 112233445501
+
+# 1. Kiểm tra trạng thái Mốc 2 (10 bytes: Ver 2.0, Stage=02)
+/send 801000000A
+# Kỳ vọng: 02 00 02 ... 9000
+
+# 2. Khởi tạo PIN "123456" -> Tự động sinh Salt, IV, AES-128 DEK (bọc khóa kép) & cặp khóa RSA-1024!
+/send 8020000006313233343536
+# Kỳ vọng: 9000
+
+# 3. Ghi khối 128-byte khách hàng ("Nguyễn Minh Anh", 850.000đ) -> Thẻ tự động mã hóa AES-128-CBC!
+/send 803000008050530103504B2D323032362D30303031000000004E677579E1BB856E204D696E6820416E68000000000000000000000000000000000000000131A55F303930383132333435360000000CF850000004E20135507F0302000E30373932303330303838393900000000000000000000000000000000000000000000000000016268
+# Kỳ vọng: 9000
+
+# 4. Đọc trực tiếp Bản Mã EEPROM (INS_READ_CIPHERTEXT = 0x36, Le = 0xA2 = 162 bytes)
+#    Quan sát: [0..1]=0001 (KeyWrapVer=1) | [2..17]=IV | [18..33]=WrappedDEK | [34..161]=128B Ciphertext hỗn loạn!
+/send 80360000A2
+
+# 5. Đổi PIN từ "123456" sang "654321" (INS_CHANGE_PIN = 0x24)
+/send 802400000E0631323334353606363534333231
+# Kỳ vọng: 9000
+
+# 6. Đọc lại Bản Mã EEPROM (INS 0x36) sau khi đổi PIN:
+#    CHỨNG MINH BỌC KHÓA: KeyWrapVer tăng lên 0002, WrappedDEK [18..33] ĐỔI MỚI,
+#    còn 128B Ciphertext [34..161] GIỮ NGUYÊN KHÔNG ĐỔI!
+/send 80360000A2
+
+# 7. Đọc giải mã 128-byte (INS 0x32) -> Dữ liệu bản rõ "Nguyễn Minh Anh" vẫn nguyên vẹn 100%!
+/send 8032000080
+
+# 8. Xuất RSA-1024 Public Key Modulus (128B - INS 0x40) & Exponent (3B - INS 0x42)
+/send 8040000080
+/send 8042000003
+# Kỳ vọng Exponent: 01 00 01 9000
+
+# 9. Gửi Challenge ngẫu nhiên 16 byte để thẻ ký RSA-1024 (INS 0x44, P1=01 + P1=02)
+/send 8044010010A1B2C3D4E5F60718293A4B5C6D7E8F90
+/send 8044020080
+# Kỳ vọng: [128 bytes chữ ký số RSA-SHA1 PKCS#1 v1.5] 9000

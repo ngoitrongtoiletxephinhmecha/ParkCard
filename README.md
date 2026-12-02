@@ -43,3 +43,26 @@ npm run dev:backend
 # 3. Mở terminal thứ 2 chạy Web Frontend tại http://localhost:5173
 npm run dev:frontend
 ```
+
+## Deploy Bằng Docker
+
+Chạy toàn bộ hệ thống (Backend Bridge + Web Frontend qua nginx) bằng Docker Compose:
+
+```powershell
+# 1. Tạo file cấu hình bí mật (chỉ lần đầu) rồi sửa AUTH_SECRET / ADMIN_PASSWORD
+copy .env.docker.example .env
+
+# 2. Build & chạy
+docker compose up -d --build
+
+# 3. Mở http://localhost:8080  (đổi cổng bằng WEB_PORT trong .env)
+```
+
+- `frontend` (nginx) phục vụ bản build Vite và reverse proxy `/api` sang `backend:3001`.
+- `backend` chạy `CARD_MODE=mock` (thẻ ảo) vì PC/SC (`winscard.dll`) chỉ có trên Windows; muốn dùng đầu đọc thật/JCIDE hãy chạy backend trực tiếp trên Windows (`npm run dev:backend`).
+- CSDL SQLite nằm trên volume `parkcard-data` (`/data/parksmart.db`), schema tự đồng bộ (`prisma db push`) và dữ liệu mẫu tự seed khi khởi động.
+- Lệnh hữu ích: `docker compose ps`, `docker compose logs -f backend`, `docker compose down` (giữ dữ liệu), `docker compose down -v` (xóa cả CSDL).
+
+## Design System
+
+Giao diện dùng design system **ParkSmart Neutral** (v2), làm theo luật của skill design-taste-frontend (`.claude/skills/design-taste-frontend`): nền trung tính, một màu nhấn xanh dương, viền mảnh, chữ Manrope. Component dùng chung nằm trong `frontend/src/components/ui`. Chi tiết xem [design-system/parksmart/MASTER.md](design-system/parksmart/MASTER.md).

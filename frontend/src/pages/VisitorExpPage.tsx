@@ -1,14 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import {
-  DoorOpen,
-  CalendarClock,
-  Gift,
-  LogIn,
-  LogOut,
-  Sparkles,
-  XCircle,
-  CheckCircle2,
-} from 'lucide-react';
 import { api } from '../services/api';
 import {
   GameItem,
@@ -18,11 +8,12 @@ import {
   RideBookingItem,
 } from '../types/parksmart';
 import { useCardContext } from '../context/CardContext';
+import { Button, Dot, PageHeader, Panel, Tabs, TabItem } from '../components/ui';
 
 const GATES = [
-  { id: 'G-MAIN-01', name: 'Cổng Chính Quảng Trường Ánh Sáng' },
-  { id: 'G-WATER-02', name: 'Cổng Phân Khu Công Viên Nước' },
-  { id: 'G-VIP-03', name: 'Cổng Đặc Quyền Royal VIP Lounge' },
+  { id: 'G-MAIN-01', name: 'Cổng chính Quảng trường Ánh Sáng' },
+  { id: 'G-WATER-02', name: 'Cổng công viên nước' },
+  { id: 'G-VIP-03', name: 'Cổng Royal VIP Lounge' },
 ];
 
 const TIME_SLOTS = [
@@ -70,7 +61,7 @@ export const VisitorExpPage: React.FC = () => {
       setGames(res.data.games);
       setSampleVisitors(res.data.sampleVisitors);
     } catch (err: any) {
-      notify('error', 'Không thể tải dữ liệu trải nghiệm du khách', err?.message);
+      notify('error', 'Chưa tải được dữ liệu khách tham quan', err?.message);
     }
   };
 
@@ -100,11 +91,11 @@ export const VisitorExpPage: React.FC = () => {
       if (useReal) await refreshReaderAndLogs(false);
       notify(
         'success',
-        direction === 'CHECK_IN' ? 'Check-in cổng thành công!' : 'Check-out cổng thành công!',
+        direction === 'CHECK_IN' ? 'Đã check-in' : 'Đã check-out',
         res.log.note
       );
     } catch (err: any) {
-      notify('error', 'Lỗi thao tác cổng kiểm soát', err?.message);
+      notify('error', 'Cổng không ghi nhận được lượt quẹt', err?.message);
     }
   };
 
@@ -128,9 +119,9 @@ export const VisitorExpPage: React.FC = () => {
         fastPass: bookingForm.fastPass,
       });
       await loadData();
-      notify('success', res.message, `Mã QR: ${res.data.qrCode}`);
+      notify('success', res.message, `Mã QR ${res.data.qrCode}`);
     } catch (err: any) {
-      notify('error', 'Đặt lịch thất bại', err?.message);
+      notify('error', 'Chưa đặt được giờ chơi', err?.message);
     }
   };
 
@@ -138,9 +129,9 @@ export const VisitorExpPage: React.FC = () => {
     try {
       await api.cancelBooking(id);
       await loadData();
-      notify('info', 'Đã hủy lịch đặt chỗ.');
+      notify('info', 'Đã huỷ lịch');
     } catch (err: any) {
-      notify('error', 'Không thể hủy lịch', err?.message);
+      notify('error', 'Chưa huỷ được lịch', err?.message);
     }
   };
 
@@ -157,7 +148,7 @@ export const VisitorExpPage: React.FC = () => {
       if (useReal) await refreshReaderAndLogs(false);
       notify('success', res.message);
     } catch (err: any) {
-      notify('warning', 'Không thể đổi quà', err?.message);
+      notify('warning', 'Chưa đổi được quà', err?.message);
     }
   };
 
@@ -166,357 +157,288 @@ export const VisitorExpPage: React.FC = () => {
       ? unlockedCard?.profile.points ?? 0
       : sampleVisitors.find((s) => s.cardId === sampleCardId)?.points ?? 0;
 
+  const tabs: TabItem<'gate' | 'booking' | 'rewards'>[] = [
+    { id: 'gate', label: 'Cổng ra vào' },
+    { id: 'booking', label: 'Đặt giờ FastPass' },
+    { id: 'rewards', label: 'Đổi quà' },
+  ];
+
+  const directionLabel = (d: string) => (d === 'CHECK_IN' ? 'Vào' : 'Ra');
+  const bookingStatus = (s: string) => (s === 'CONFIRMED' ? 'Đã xác nhận' : s === 'CANCELLED' ? 'Đã huỷ' : s);
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-white">
-            {isAdmin
-              ? 'Phân hệ 3 (ADMIN): Giám Sát Cổng, Hàng Đợi FastPass & Đổi Quà'
-              : 'Tiện Ích Du Khách: Check-in Cổng, Đặt Giờ FastPass & Đổi Quà'}
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Hành trình du khách khép kín không tiền mặt với chiếc thẻ thông minh ParkSmart
-          </p>
-        </div>
+    <div>
+      <PageHeader
+        title={isAdmin ? 'Khách tham quan' : 'Check-in và đổi quà'}
+        description={
+          isAdmin
+            ? 'Lưu lượng qua cổng, lịch FastPass và kho quà đổi bằng điểm.'
+            : 'Quẹt thẻ qua cổng, đặt giờ chơi và đổi điểm lấy quà.'
+        }
+        actions={
+          <div className="text-right">
+            <div className="text-xs text-stone-500">Điểm khả dụng</div>
+            <div className="text-xl font-medium text-ink tabular">{currentPoints.toLocaleString('vi-VN')}</div>
+          </div>
+        }
+      />
 
-        <div className="flex gap-1.5 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
-          {(
-            [
-              ['gate', 'Check-in / Check-out Cổng', DoorOpen],
-              ['booking', 'Đặt lịch Chơi Nhanh (FastPass)', CalendarClock],
-              ['rewards', 'Tích Điểm & Đổi Quà', Gift],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-                tab === id
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Thanh thông tin điểm thưởng (Chỉ ADMIN mới thấy bộ chọn khách mẫu) */}
-      <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs">
-        {isAdmin ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-slate-400 font-medium">Nguồn thẻ thao tác:</span>
-            <button
-              type="button"
-              onClick={() => setUseConnectedCard(true)}
-              className={`px-3 py-1.5 rounded-xl font-semibold border ${
-                useConnectedCard
-                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                  : 'bg-slate-950 border-slate-800 text-slate-400'
-              }`}
-            >
-              Thẻ đang mở khóa ({unlockedCard?.profile.cardId || 'Chưa mở PIN'})
-            </button>
-            <button
-              type="button"
-              onClick={() => setUseConnectedCard(false)}
-              className={`px-3 py-1.5 rounded-xl font-semibold border ${
-                !useConnectedCard
-                  ? 'bg-violet-500/20 border-violet-400 text-violet-200'
-                  : 'bg-slate-950 border-slate-800 text-slate-400'
-              }`}
-            >
-              Du khách mẫu Demo
-            </button>
-
-            {!useConnectedCard && (
+      {isAdmin ? (
+        <div className="flex flex-wrap items-end gap-4 mb-6">
+          <div>
+            <div className="field-label">Thẻ dùng để thao tác</div>
+            <div className="segmented" role="group" aria-label="Thẻ dùng để thao tác">
+              {(
+                [
+                  [true, `Thẻ đang mở${unlockedCard ? ` · ${unlockedCard.profile.cardId}` : ''}`],
+                  [false, 'Khách mẫu'],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={String(val)}
+                  type="button"
+                  aria-pressed={useConnectedCard === val}
+                  onClick={() => setUseConnectedCard(val)}
+                  className={`px-3 rounded-md text-xs font-medium transition-colors ${
+                    useConnectedCard === val ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!useConnectedCard && (
+            <div className="min-w-[280px]">
+              <label htmlFor="visitor-sample" className="field-label">
+                Khách mẫu
+              </label>
               <select
+                id="visitor-sample"
                 value={sampleCardId}
                 onChange={(e) => setSampleCardId(e.target.value)}
-                className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                className="field-input"
               >
                 {sampleVisitors.map((v) => (
                   <option key={v.cardId} value={v.cardId}>
-                    {v.cardId} — {v.fullName} ({v.points} pts)
+                    {v.cardId} · {v.fullName} · {v.points.toLocaleString('vi-VN')} điểm
                   </option>
                 ))}
               </select>
-            )}
-          </div>
-        ) : (
-          <div className="text-slate-300">
-            Chủ thẻ đang đăng nhập:{' '}
-            <strong className="text-white">{authSession?.displayName}</strong> (
-            <code className="text-cyan-300">{authSession?.cardId}</code>)
-          </div>
-        )}
-
-        <div className="flex items-center gap-2 font-mono">
-          <Sparkles className="w-4 h-4 text-amber-400" />
-          <span className="text-slate-400">Điểm tích lũy khả dụng:</span>
-          <strong className="text-amber-300 text-sm">
-            {currentPoints.toLocaleString('vi-VN')} pts
-          </strong>
+            </div>
+          )}
         </div>
-      </div>
+      ) : null}
 
-      {/* TAB 1: CHECK-IN / CHECK-OUT */}
+      <Tabs items={tabs} value={tab} onChange={setTab} label="Tiện ích khách" />
+
       {tab === 'gate' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-4">
-            <h3 className="text-sm font-bold text-white">Cổng Kiểm Soát Ra/Vào Khu Vui Chơi</h3>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Chọn cổng kiểm soát</label>
-              <select
-                value={selectedGateId}
-                onChange={(e) => setSelectedGateId(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-              >
-                {GATES.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} ({g.id})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => handleGateAction('CHECK_IN')}
-                className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
-              >
-                <LogIn className="w-4 h-4" />
-                Quẹt Check-In Vào Cổng
-              </button>
-              <button
-                type="button"
-                onClick={() => handleGateAction('CHECK_OUT')}
-                className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2"
-              >
-                <LogOut className="w-4 h-4 text-amber-300" />
-                Quẹt Check-Out Ra Cổng
-              </button>
-            </div>
-          </div>
-
-          <div className="lg:col-span-7 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-bold text-white">
-              {isAdmin ? 'Nhật Ký Lưu Lượng Ra/Vào Toàn Công Viên' : 'Lịch Sử Ra/Vào Cổng Của Tôi'}
-            </h3>
-            <div className="space-y-2 max-h-80 overflow-y-auto">
-              {gateLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                          log.direction === 'CHECK_IN'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-500/20 text-amber-300'
-                        }`}
-                      >
-                        {log.direction}
-                      </span>
-                      <span className="font-semibold text-white">{log.memberName}</span>
-                      <span className="font-mono text-cyan-300 text-[11px]">{log.cardId}</span>
-                    </div>
-                    <div className="text-slate-400 mt-0.5">
-                      {log.gateName} — {log.note}
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    {new Date(log.timestamp).toLocaleTimeString('vi-VN')}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: ĐẶT LỊCH KHUNG GIỜ CHƠI */}
-      {tab === 'booking' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form
-            onSubmit={handleCreateBooking}
-            className="lg:col-span-5 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-4"
-          >
-            <h3 className="text-sm font-bold text-white">
-              Đặt Chỗ Hàng Đợi Ảo (Virtual Queue & FastPass)
-            </h3>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Chọn trò chơi muốn đặt trước</label>
-              <select
-                value={bookingForm.gameId}
-                onChange={(e) => setBookingForm({ ...bookingForm, gameId: e.target.value })}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-              >
-                {games.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} (Chờ hiện tại: ~{g.waitMinutes} phút)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Chọn khung giờ ưu tiên</label>
-              <div className="grid grid-cols-2 gap-2">
-                {TIME_SLOTS.map((slot) => (
-                  <button
-                    key={slot}
-                    type="button"
-                    onClick={() => setBookingForm({ ...bookingForm, slotTime: slot })}
-                    className={`py-2 px-3 rounded-xl text-xs font-mono border ${
-                      bookingForm.slotTime === slot
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                        : 'bg-slate-950 border-slate-800 text-slate-400'
-                    }`}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5">
+            <Panel title="Quẹt thẻ tại cổng">
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="gate-select" className="field-label">
+                    Cổng
+                  </label>
+                  <select
+                    id="gate-select"
+                    value={selectedGateId}
+                    onChange={(e) => setSelectedGateId(e.target.value)}
+                    className="field-input"
                   >
-                    {slot}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-amber-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bookingForm.fastPass}
-                onChange={(e) => setBookingForm({ ...bookingForm, fastPass: e.target.checked })}
-                className="accent-amber-400"
-              />
-              Kích hoạt làn ưu tiên FastPass VIP (Không xếp hàng chờ)
-            </label>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs"
-            >
-              Xác Nhận Đặt Lịch Chơi
-            </button>
-          </form>
-
-          <div className="lg:col-span-7 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-bold text-white">
-              {isAdmin ? 'Danh Sách Đặt Giờ Toàn Khu Vui Chơi' : 'Phiếu Đặt Giờ Của Tôi'}
-            </h3>
-            <div className="space-y-2.5">
-              {bookings.map((b) => (
-                <div
-                  key={b.id}
-                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white">{b.gameName}</span>
-                      {b.fastPass && (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px]">
-                          FASTPASS
-                        </span>
-                      )}
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          b.status === 'CONFIRMED'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {b.status}
-                      </span>
-                    </div>
-                    <div className="text-slate-400">
-                      Khách: {b.memberName} ({b.cardId}) • Khung giờ:{' '}
-                      <strong className="text-cyan-300 font-mono">{b.slotTime}</strong>
-                    </div>
-                    <div className="font-mono text-[10px] text-slate-500">Token: {b.qrCode}</div>
-                  </div>
-
-                  {b.status === 'CONFIRMED' && (
-                    <button
-                      onClick={() => handleCancelBooking(b.id)}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/50 border border-slate-800 text-rose-300 flex items-center gap-1"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Hủy chỗ
-                    </button>
-                  )}
+                    {GATES.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ))}
-            </div>
+                <div className="flex flex-wrap gap-3">
+                  <Button variant="primary" onClick={() => handleGateAction('CHECK_IN')}>
+                    Check-in
+                  </Button>
+                  <Button onClick={() => handleGateAction('CHECK_OUT')}>Check-out</Button>
+                </div>
+              </div>
+            </Panel>
+          </div>
+
+          <div className="lg:col-span-7">
+            <Panel title={isAdmin ? 'Lượt ra vào' : 'Lượt ra vào của tôi'} flush>
+              {gateLogs.length === 0 ? (
+                <p className="px-6 py-8 text-sm text-stone-500 text-center">Chưa có lượt quẹt cổng nào.</p>
+              ) : (
+                <ul className="divide-y divide-line max-h-96 overflow-y-auto">
+                  {gateLogs.map((log) => (
+                    <li key={log.id} className="px-6 py-3 flex items-start justify-between gap-4 text-sm">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-ink">
+                          <Dot tone={log.direction === 'CHECK_IN' ? 'ok' : 'neutral'} />
+                          <span className="font-medium">{directionLabel(log.direction)}</span>
+                          <span className="truncate">{log.memberName}</span>
+                          <span className="font-mono text-xs text-stone-500">{log.cardId}</span>
+                        </div>
+                        <p className="mt-1 text-stone-500">
+                          {log.gateName} · {log.note}
+                        </p>
+                      </div>
+                      <span className="text-xs text-stone-500 tabular shrink-0">
+                        {new Date(log.timestamp).toLocaleTimeString('vi-VN')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
           </div>
         </div>
       )}
 
-      {/* TAB 3: TÍCH ĐIỂM & ĐỔI QUÀ */}
-      {tab === 'rewards' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {gifts.map((gift) => {
-              const canAfford = currentPoints >= gift.pointsCost && gift.stock > 0;
-              return (
-                <div
-                  key={gift.id}
-                  className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">
-                        {gift.category} • {gift.badge}
-                      </span>
-                      <span className="text-[11px] text-slate-400">Kho: {gift.stock}</span>
-                    </div>
-                    <h4 className="font-bold text-sm text-white">{gift.name}</h4>
-                    <p className="text-xs text-slate-400">{gift.description}</p>
-                  </div>
+      {tab === 'booking' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5">
+            <Panel title="Đặt giờ chơi" description="Giữ chỗ trong hàng đợi ảo.">
+              <form onSubmit={handleCreateBooking} className="space-y-4">
+                <div>
+                  <label htmlFor="booking-game" className="field-label">
+                    Trò chơi
+                  </label>
+                  <select
+                    id="booking-game"
+                    value={bookingForm.gameId}
+                    onChange={(e) => setBookingForm({ ...bookingForm, gameId: e.target.value })}
+                    className="field-input"
+                  >
+                    {games.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name} · chờ khoảng {g.waitMinutes} phút
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                    <span className="font-mono font-bold text-sm text-amber-300">
-                      {gift.pointsCost.toLocaleString('vi-VN')} pts
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!canAfford}
-                      onClick={() => handleRedeem(gift.id)}
-                      className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-bold text-xs transition"
-                    >
-                      Đổi Quà Ngay
-                    </button>
+                <div>
+                  <div className="field-label">Khung giờ</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="group" aria-label="Khung giờ">
+                    {TIME_SLOTS.map((slot) => (
+                      <button
+                        key={slot}
+                        type="button"
+                        aria-pressed={bookingForm.slotTime === slot}
+                        onClick={() => setBookingForm({ ...bookingForm, slotTime: slot })}
+                        className={`h-10 rounded-lg border text-sm tabular transition-colors ${
+                          bookingForm.slotTime === slot
+                            ? 'border-ink bg-ink text-white'
+                            : 'border-stone-300 bg-white text-ink hover:border-stone-400'
+                        }`}
+                      >
+                        {slot.replace(' - ', '–')}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              );
-            })}
+
+                <label className="flex items-center gap-2 text-sm text-ink">
+                  <input
+                    type="checkbox"
+                    checked={bookingForm.fastPass}
+                    onChange={(e) => setBookingForm({ ...bookingForm, fastPass: e.target.checked })}
+                    className="w-4 h-4 accent-[#2563EB]"
+                  />
+                  Làn FastPass, không xếp hàng
+                </label>
+
+                <Button type="submit" variant="primary" block>
+                  Đặt giờ
+                </Button>
+              </form>
+            </Panel>
           </div>
 
-          <div className="lg:col-span-4 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              {isAdmin ? 'Lịch Sử Đổi Quà Toàn Hệ Thống' : 'Quà Tặng Tôi Đã Đổi'}
-            </h3>
-            <div className="space-y-2.5">
-              {redemptionLogs.map((r) => (
-                <div
-                  key={r.id}
-                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
-                >
-                  <div className="font-semibold text-white">{r.giftName}</div>
-                  <div className="text-slate-400">
-                    {r.memberName} (<code className="text-cyan-300">{r.cardId}</code>)
-                  </div>
-                  <div className="flex items-center justify-between font-mono text-[11px]">
-                    <span className="text-amber-300">-{r.pointsSpent} pts</span>
-                    <span className="text-slate-500">Còn {r.pointsAfter} pts</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="lg:col-span-7">
+            <Panel title={isAdmin ? 'Lịch đã đặt' : 'Lịch của tôi'} flush>
+              {bookings.length === 0 ? (
+                <p className="px-6 py-8 text-sm text-stone-500 text-center">Chưa có lịch đặt nào.</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {bookings.map((b) => (
+                    <li key={b.id} className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-ink">
+                          <Dot tone={b.status === 'CONFIRMED' ? 'ok' : 'neutral'} />
+                          <span className="font-medium">{b.gameName}</span>
+                          <span className="tabular">{b.slotTime}</span>
+                          {b.fastPass && <span className="text-stone-500">· FastPass</span>}
+                        </div>
+                        <p className="mt-1 text-stone-500">
+                          {b.memberName} · <span className="font-mono">{b.cardId}</span> · {bookingStatus(b.status)}
+                        </p>
+                        <p className="font-mono text-xs text-stone-400">{b.qrCode}</p>
+                      </div>
+                      {b.status === 'CONFIRMED' && (
+                        <Button size="sm" variant="danger" onClick={() => handleCancelBooking(b.id)}>
+                          Huỷ lịch
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+        </div>
+      )}
+
+      {tab === 'rewards' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-8">
+            <Panel title="Kho quà" flush>
+              <ul className="divide-y divide-line">
+                {gifts.map((gift) => {
+                  const canAfford = currentPoints >= gift.pointsCost && gift.stock > 0;
+                  return (
+                    <li key={gift.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-ink">{gift.name}</div>
+                        <p className="mt-1 text-sm text-stone-500">{gift.description}</p>
+                        <p className="mt-1 text-xs text-stone-500">
+                          {gift.category} · còn {gift.stock}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-4 shrink-0">
+                        <span className="text-sm text-ink tabular">{gift.pointsCost.toLocaleString('vi-VN')} điểm</span>
+                        <Button size="sm" disabled={!canAfford} onClick={() => handleRedeem(gift.id)}>
+                          Đổi quà
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Panel>
+          </div>
+
+          <div className="lg:col-span-4">
+            <Panel title={isAdmin ? 'Lượt đổi quà' : 'Quà đã đổi'} flush>
+              {redemptionLogs.length === 0 ? (
+                <p className="px-6 py-8 text-sm text-stone-500 text-center">Chưa đổi quà nào.</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {redemptionLogs.map((r) => (
+                    <li key={r.id} className="px-6 py-3 text-sm">
+                      <div className="font-medium text-ink">{r.giftName}</div>
+                      <p className="mt-1 text-stone-500">
+                        {r.memberName} · <span className="font-mono">{r.cardId}</span>
+                      </p>
+                      <p className="mt-1 text-xs text-stone-500 tabular">
+                        −{r.pointsSpent} điểm · còn {r.pointsAfter}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
           </div>
         </div>
       )}

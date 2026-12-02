@@ -314,7 +314,7 @@ export const SmartCardVisual: React.FC<SmartCardVisualProps> = ({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       <div
         onClick={toggleFlip}
         className={`perspective-1000 w-full ${interactive ? 'cursor-pointer group' : ''}`}
@@ -334,15 +334,15 @@ export const SmartCardVisual: React.FC<SmartCardVisualProps> = ({
       </div>
 
       {interactive && (
-        <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-          <span>Tỉ lệ chuẩn ISO ID-1 (85.6 × 54.0 mm)</span>
+        <div className="flex items-center justify-between gap-3 text-xs text-stone-500">
+          <span>ISO ID-1, 85,6 × 54 mm</span>
           <button
             type="button"
             onClick={toggleFlip}
-            className="inline-flex items-center gap-1.5 text-cyan-400 hover:text-cyan-300 font-medium"
+            className="inline-flex items-center gap-1 h-8 px-2 -mr-2 rounded-lg font-medium text-stone-600 hover:text-ink hover:bg-ground-alt"
           >
-            <RotateCw className="w-3.5 h-3.5" />
-            Lật xem {isFlipped ? 'Mặt trước' : 'Mặt sau'}
+            <RotateCw className="w-4 h-4" />
+            {isFlipped ? 'Xem mặt trước' : 'Xem mặt sau'}
           </button>
         </div>
       )}

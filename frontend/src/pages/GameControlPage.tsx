@@ -1,17 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Gamepad2,
-  ShieldCheck,
-  ShieldX,
-  Zap,
-  Users,
-  CreditCard,
-  Clock,
-  Award,
-} from 'lucide-react';
 import { api } from '../services/api';
 import { GameItem, GameTapLog, TicketPackageItem } from '../types/parksmart';
 import { useCardContext } from '../context/CardContext';
+import { Button, Dot, Field, PageHeader, Panel } from '../components/ui';
 
 export const GameControlPage: React.FC = () => {
   const { authSession, reader, unlockedCard, setUnlockedCard, refreshReaderAndLogs, notify } =
@@ -78,11 +69,11 @@ export const GameControlPage: React.FC = () => {
 
       notify(
         res.allowed ? 'success' : 'warning',
-        res.allowed ? 'MỜI QUA CỔNG TRÒ CHƠI!' : 'TỪ CHỐI QUA CỔNG!',
+        res.allowed ? 'Được vào trò chơi' : 'Bị từ chối tại cổng',
         res.log.reason
       );
     } catch (err: any) {
-      notify('error', 'Lỗi thiết bị quẹt trò chơi', err?.message);
+      notify('error', 'Máy quẹt không phản hồi', err?.message);
     } finally {
       setBusy(false);
     }
@@ -92,287 +83,244 @@ export const GameControlPage: React.FC = () => {
   const myTier = unlockedCard?.profile.tier;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-white">
-          {isAdmin
-            ? 'Phân hệ 2 (ADMIN): Máy Quẹt Trò Chơi & Kiểm Soát Phân Quyền Gói Vé'
-            : 'Khu Trò Chơi & Trạm Chạm Thẻ Qua Cổng'}
-        </h2>
-        <p className="text-xs text-slate-400 mt-0.5">
-          {isAdmin
-            ? 'Kiểm tra tự động hạng gói vé, phân khu được phép truy cập, tính chiết khấu VIP và giám sát toàn bộ lượt quẹt'
-            : 'Chọn trò chơi yêu thích và chạm thẻ của bạn để tự động áp dụng giảm giá VIP & cộng điểm thưởng'}
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title={isAdmin ? 'Cổng trò chơi' : 'Trò chơi'}
+        description={
+          isAdmin
+            ? 'Mô phỏng máy quẹt: kiểm tra hạng vé, khu được vào, chiết khấu và trừ ví.'
+            : 'Chọn trò chơi và chạm thẻ. Giảm giá theo hạng thẻ được áp dụng tự động.'
+        }
+      />
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Cột trái: POS Turnstile */}
-        <div className="xl:col-span-5 space-y-4">
-          <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Gamepad2 className="w-4 h-4 text-cyan-400" />
-                {isAdmin ? 'Thiết Bị Đầu Cuối Turnstile POS' : 'Cổng Quẹt Thẻ Trò Chơi'}
-              </h3>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
-                TERMINAL #POS-01
-              </span>
-            </div>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-5">
+          <Panel
+            title={isAdmin ? 'Máy quẹt POS-01' : 'Chạm thẻ vào cổng'}
+            description={isAdmin ? 'Turnstile tại cửa trò chơi.' : undefined}
+          >
+            <div className="space-y-4">
+              {isAdmin && (
+                <div className="segmented" role="group" aria-label="Nguồn thẻ">
+                  {(
+                    [
+                      ['REAL_CARD', 'Thẻ đang cắm'],
+                      ['SAMPLE_CARD', 'Khách mẫu'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={tapSource === id}
+                      onClick={() => setTapSource(id)}
+                      className={`px-3 rounded-md text-xs font-medium transition-colors ${
+                        tapSource === id ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-            {/* Chỉ ADMIN mới có thanh chuyển test Khách Mẫu Demo */}
-            {isAdmin && (
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setTapSource('REAL_CARD')}
-                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                    tapSource === 'REAL_CARD'
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  Thẻ Thật Đang Cắm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTapSource('SAMPLE_CARD')}
-                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                    tapSource === 'SAMPLE_CARD'
-                      ? 'bg-violet-500 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  Khách Mẫu Demo
-                </button>
-              </div>
-            )}
+              {isAdmin && tapSource === 'SAMPLE_CARD' ? (
+                <div>
+                  <label htmlFor="sample-card" className="field-label">
+                    Thẻ khách mẫu
+                  </label>
+                  <select
+                    id="sample-card"
+                    value={sampleCardId}
+                    onChange={(e) => setSampleCardId(e.target.value)}
+                    className="field-input"
+                  >
+                    {sampleVisitors.map((v) => (
+                      <option key={v.cardId} value={v.cardId}>
+                        {v.cardId} · {v.fullName} · hạng {v.tier} · {v.balance.toLocaleString('vi-VN')} ₫
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <dl className="divide-y divide-line border-y border-line text-sm">
+                    <div className="flex items-center justify-between gap-4 py-3">
+                      <dt className="text-stone-500">Thẻ</dt>
+                      <dd className="font-mono text-ink">
+                        {unlockedCard?.profile.cardId || reader?.publicPeek?.cardId || 'Chưa nhận diện'}
+                      </dd>
+                    </div>
+                    {unlockedCard && (
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <dt className="text-stone-500">Số dư</dt>
+                        <dd className="text-ink tabular">{unlockedCard.profile.balance.toLocaleString('vi-VN')} ₫</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {!reader?.cardStatus?.pinValidated && (
+                    <Field
+                      label="Mã PIN"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={pinForTap}
+                      onChange={(e) => setPinForTap(e.target.value)}
+                      hint="Cần để trừ tiền trong ví trên thẻ."
+                      className="font-mono"
+                    />
+                  )}
+                </>
+              )}
 
-            {isAdmin && tapSource === 'SAMPLE_CARD' ? (
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Chọn thẻ du khách mẫu để test phân quyền gói vé
+                <label htmlFor="game-select" className="field-label">
+                  Trò chơi
                 </label>
                 <select
-                  value={sampleCardId}
-                  onChange={(e) => setSampleCardId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                  id="game-select"
+                  value={selectedGameId}
+                  onChange={(e) => setSelectedGameId(e.target.value)}
+                  className="field-input"
                 >
-                  {sampleVisitors.map((v) => (
-                    <option key={v.cardId} value={v.cardId}>
-                      {v.cardId} — {v.fullName} (Tier {v.tier} • {v.balance.toLocaleString('vi-VN')} ₫)
+                  {games.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} · {g.price.toLocaleString('vi-VN')} ₫
                     </option>
                   ))}
                 </select>
               </div>
-            ) : (
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-300">
-                  <span>
-                    Thẻ sử dụng:{' '}
-                    <strong className="text-cyan-300 font-mono">
-                      {unlockedCard?.profile.cardId || reader?.publicPeek?.cardId || 'Chưa nhận diện'}
-                    </strong>
-                  </span>
-                  {unlockedCard && (
-                    <span className="font-mono text-emerald-300">
-                      Ví: {unlockedCard.profile.balance.toLocaleString('vi-VN')} ₫
+
+              {selectedGame && (
+                <div className="text-sm">
+                  <p className="text-stone-600">{selectedGame.description}</p>
+                  <dl className="mt-3 grid grid-cols-3 gap-4">
+                    <div>
+                      <dt className="text-xs text-stone-500">Giá</dt>
+                      <dd className="text-ink tabular">{selectedGame.price.toLocaleString('vi-VN')} ₫</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-stone-500">Điểm thưởng</dt>
+                      <dd className="text-ink tabular">+{selectedGame.rewardPoints}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-stone-500">Hạng tối thiểu</dt>
+                      <dd className="text-ink">
+                        {selectedGame.minTier} · {selectedGame.zoneName}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
+
+              <Button variant="primary" block loading={busy} onClick={handleTap}>
+                Chạm thẻ
+              </Button>
+
+              {lastTapResult && (
+                <div
+                  role="status"
+                  className={`px-4 py-3 rounded-lg border text-sm ${
+                    lastTapResult.allowed ? 'border-line bg-white' : 'border-line bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-2 font-medium text-ink">
+                      <Dot tone={lastTapResult.allowed ? 'ok' : 'error'} />
+                      {lastTapResult.allowed ? 'Được vào' : 'Bị từ chối'}
                     </span>
+                    <span className="font-mono text-xs text-stone-500">{lastTapResult.cardId}</span>
+                  </div>
+                  <p className="mt-1 text-stone-600">{lastTapResult.reason}</p>
+                  {lastTapResult.allowed && (
+                    <p className="mt-2 text-ink tabular">
+                      Trừ {lastTapResult.chargedAmount.toLocaleString('vi-VN')} ₫ · +{lastTapResult.pointsEarned} điểm · còn{' '}
+                      {lastTapResult.balanceAfter.toLocaleString('vi-VN')} ₫
+                    </p>
                   )}
                 </div>
-                {!reader?.cardStatus?.pinValidated && (
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Nhập PIN thẻ để mở khóa giao dịch trừ ví 128-byte
-                    </label>
-                    <input
-                      type="password"
-                      maxLength={8}
-                      value={pinForTap}
-                      onChange={(e) => setPinForTap(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-xs text-white"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Chọn trò chơi</label>
-              <select
-                value={selectedGameId}
-                onChange={(e) => setSelectedGameId(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-medium text-white"
-              >
-                {games.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    [{g.zone}] {g.name} — {g.price.toLocaleString('vi-VN')} ₫ (Min Tier {g.minTier})
-                  </option>
-                ))}
-              </select>
+              )}
             </div>
-
-            {selectedGame && (
-              <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 text-xs space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-white">{selectedGame.name}</span>
-                  <span className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono text-[11px]">
-                    {selectedGame.zoneName}
-                  </span>
-                </div>
-                <p className="text-slate-400">{selectedGame.description}</p>
-                <div className="flex items-center gap-4 pt-1 text-[11px] text-slate-300">
-                  <span>Giá gốc: {selectedGame.price.toLocaleString('vi-VN')} ₫</span>
-                  <span>Thưởng: +{selectedGame.rewardPoints} pts</span>
-                  <span>Yêu cầu: Tier ≥ {selectedGame.minTier}</span>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleTap}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 disabled:opacity-50"
-            >
-              <Zap className="w-4 h-4" />
-              {isAdmin ? 'CHẠM THẺ QUA CỔNG TRÒ CHƠI (TAP CARD)' : 'CHẠM THẺ CỦA TÔI ĐỂ VÀO CHƠI'}
-            </button>
-
-            {lastTapResult && (
-              <div
-                className={`p-4 rounded-xl border space-y-1.5 ${
-                  lastTapResult.allowed
-                    ? 'bg-emerald-950/30 border-emerald-500/40'
-                    : 'bg-rose-950/30 border-rose-500/40'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span
-                    className={`text-xs font-bold flex items-center gap-1.5 ${
-                      lastTapResult.allowed ? 'text-emerald-300' : 'text-rose-300'
-                    }`}
-                  >
-                    {lastTapResult.allowed ? (
-                      <ShieldCheck className="w-4 h-4" />
-                    ) : (
-                      <ShieldX className="w-4 h-4" />
-                    )}
-                    {lastTapResult.allowed ? 'ACCESS GRANTED — MỜI QUA' : 'ACCESS DENIED — TỪ CHỐI'}
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400">
-                    {lastTapResult.cardId}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-200">{lastTapResult.reason}</p>
-                {lastTapResult.allowed && (
-                  <div className="flex items-center justify-between text-[11px] font-mono text-emerald-300 pt-1">
-                    <span>Trừ ví: -{lastTapResult.chargedAmount.toLocaleString('vi-VN')} ₫</span>
-                    <span>+{lastTapResult.pointsEarned} pts</span>
-                    <span>Còn: {lastTapResult.balanceAfter.toLocaleString('vi-VN')} ₫</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          </Panel>
         </div>
 
-        {/* Cột phải */}
-        <div className="xl:col-span-7 space-y-5">
-          <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Award className="w-4 h-4 text-amber-400" />
-              Bảng Đặc Quyền Khu Vực & Chiết Khấu Theo Hạng Thẻ
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {packages.map((pkg) => {
-                const isMine = myTier === pkg.tier;
-                return (
-                  <div
-                    key={pkg.id}
-                    className={`p-3.5 rounded-xl border space-y-2 ${
-                      isMine
-                        ? 'bg-cyan-950/30 border-cyan-400/60'
-                        : 'bg-slate-950 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-xs text-white">
-                        Tier {pkg.tier} • {pkg.name} {isMine ? '(Hạng của bạn)' : ''}
-                      </span>
-                      <span className="text-[11px] font-mono text-emerald-300">
-                        -{pkg.discountPercent}% • x{pkg.pointsMultiplier}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {pkg.allowedZones.map((z) => (
-                        <span
-                          key={z}
-                          className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-cyan-300"
-                        >
-                          {z}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
+        <div className="xl:col-span-7 space-y-6">
+          <Panel title="Quyền theo hạng thẻ" flush>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-stone-500 border-b border-line">
+                    <th scope="col" className="font-medium px-6 py-3">Hạng</th>
+                    <th scope="col" className="font-medium px-3 py-3 text-right whitespace-nowrap">Giảm giá</th>
+                    <th scope="col" className="font-medium px-3 py-3 text-right whitespace-nowrap">Hệ số điểm</th>
+                    <th scope="col" className="font-medium px-6 py-3">Khu được vào</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {packages.map((pkg) => {
+                    const isMine = myTier === pkg.tier;
+                    return (
+                      <tr key={pkg.id} className={isMine ? 'bg-action-soft' : ''}>
+                        <td className="px-6 py-3 text-ink">
+                          <div className="font-medium whitespace-nowrap">{pkg.name}</div>
+                          <div className="text-xs text-stone-500 whitespace-nowrap">
+                            Hạng {pkg.tier}
+                            {isMine && ' · thẻ của bạn'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-right tabular text-ink">{pkg.discountPercent}%</td>
+                        <td className="px-3 py-3 text-right tabular text-ink">×{pkg.pointsMultiplier}</td>
+                        <td className="px-6 py-3 text-stone-600">{pkg.allowedZones.map(zoneName).join(', ')}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          </div>
+          </Panel>
 
-          <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Clock className="w-4 h-4 text-cyan-400" />
-              {isAdmin ? 'Nhật Ký Giao Dịch Quẹt Máy Toàn Công Viên' : 'Lịch Sử Lượt Chơi Của Tôi'}
-            </h3>
-            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-              {tapLogs.length === 0 ? (
-                <div className="text-xs text-slate-500 py-6 text-center">
-                  Chưa có lượt quẹt trò chơi nào trên thẻ này.
-                </div>
-              ) : (
-                tapLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                            log.allowed
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-rose-500/20 text-rose-300'
-                          }`}
-                        >
-                          {log.allowed ? 'HỢP LỆ' : 'TỪ CHỐI'}
-                        </span>
-                        <span className="font-semibold text-white">{log.gameName}</span>
+          <Panel title={isAdmin ? 'Nhật ký quẹt thẻ' : 'Lượt chơi của tôi'} flush>
+            {tapLogs.length === 0 ? (
+              <p className="px-6 py-8 text-sm text-stone-500 text-center">Chưa có lượt quẹt nào.</p>
+            ) : (
+              <ul className="divide-y divide-line max-h-96 overflow-y-auto">
+                {tapLogs.map((log) => (
+                  <li key={log.id} className="px-6 py-3 flex items-start justify-between gap-4 text-sm">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-ink">
+                        <Dot tone={log.allowed ? 'ok' : 'error'} />
+                        <span className="font-medium truncate">{log.gameName}</span>
                       </div>
-                      <div className="text-slate-400">
-                        {log.memberName} (<code className="text-cyan-300">{log.cardId}</code>) —{' '}
-                        {log.reason}
-                      </div>
+                      <p className="mt-1 text-stone-500">
+                        {log.memberName} · <span className="font-mono">{log.cardId}</span> · {log.reason}
+                      </p>
                     </div>
-                    <div className="text-right font-mono text-[11px]">
+                    <div className="text-right shrink-0">
                       {log.allowed && (
-                        <div className="text-emerald-300">
-                          -{log.chargedAmount.toLocaleString('vi-VN')} ₫ (+{log.pointsEarned} pts)
-                        </div>
+                        <div className="text-ink tabular">−{log.chargedAmount.toLocaleString('vi-VN')} ₫</div>
                       )}
-                      <div className="text-slate-500">
+                      <div className="text-xs text-stone-500 tabular">
                         {new Date(log.timestamp).toLocaleTimeString('vi-VN')}
                       </div>
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
         </div>
       </div>
     </div>
   );
 };
+
+function zoneName(z: string) {
+  const map: Record<string, string> = {
+    FAMILY: 'Gia đình',
+    ADVENTURE: 'Phiêu lưu',
+    THRILL: 'Cảm giác mạnh',
+    CYBER: 'Cyber',
+    WATER: 'Công viên nước',
+    VIP_ONLY: 'VIP',
+  };
+  return map[z] || z;
+}

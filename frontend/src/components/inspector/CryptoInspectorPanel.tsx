@@ -1,17 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ShieldCheck,
-  ShieldAlert,
-  Lock,
-  RefreshCw,
-  CheckCircle2,
-  Layers,
-  KeyRound,
-  Fingerprint,
-  Zap,
-  Bug,
-  Camera,
-} from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useCardContext } from '../../context/CardContext';
 import { api } from '../../services/api';
 import {
@@ -19,6 +7,28 @@ import {
   RsaChallengeReport,
   RsaPublicKeyResponse,
 } from '../../types/parksmart';
+import { Button, Dot, StatusBadge } from '../ui';
+
+const Row: React.FC<{ label: React.ReactNode; children: React.ReactNode; mono?: boolean }> = ({ label, children, mono }) => (
+  <div className="py-3 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-4">
+    <dt className="text-sm text-stone-500">{label}</dt>
+    <dd className={`text-sm text-ink min-w-0 [overflow-wrap:anywhere] ${mono ? 'font-mono text-xs leading-5' : ''}`}>{children}</dd>
+  </div>
+);
+
+const SectionHead: React.FC<{ title: string; description: React.ReactNode; actions?: React.ReactNode }> = ({
+  title,
+  description,
+  actions,
+}) => (
+  <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
+    <div className="min-w-0 max-w-xl">
+      <h3 className="text-base text-ink">{title}</h3>
+      <p className="mt-1 text-sm text-stone-500">{description}</p>
+    </div>
+    {actions && <div className="flex items-center gap-2">{actions}</div>}
+  </div>
+);
 
 export const CryptoInspectorPanel: React.FC = () => {
   const { unlockedCard, reader, refreshReaderAndLogs, notify } = useCardContext();
@@ -41,7 +51,7 @@ export const CryptoInspectorPanel: React.FC = () => {
       setCipherDump(res.data);
       await refreshReaderAndLogs(false);
     } catch (err: any) {
-      notify('warning', 'Không đọc được vùng nhớ mã hóa EEPROM', err?.message);
+      notify('warning', 'Chưa đọc được vùng nhớ mã hoá', err?.message);
     } finally {
       setBusy(false);
     }
@@ -58,7 +68,7 @@ export const CryptoInspectorPanel: React.FC = () => {
       setPubKeyInfo(res.data);
       await refreshReaderAndLogs(false);
     } catch (err: any) {
-      notify('warning', 'Không đọc được khóa công khai RSA-1024', err?.message);
+      notify('warning', 'Chưa đọc được khoá công khai RSA', err?.message);
     } finally {
       setBusy(false);
     }
@@ -80,11 +90,11 @@ export const CryptoInspectorPanel: React.FC = () => {
       await refreshReaderAndLogs(false);
       notify(
         res.data.authentic ? 'success' : 'error',
-        res.data.authentic ? 'RSA-1024 XÁC THỰC THÀNH CÔNG!' : 'CẢNH BÁO GIẢ MẠO RSA-1024!',
+        res.data.authentic ? 'Thẻ hợp lệ, chữ ký RSA khớp' : 'Chữ ký RSA không khớp, nghi thẻ giả',
         res.data.verdictMessage
       );
     } catch (err: any) {
-      notify('error', 'Lỗi chạy Challenge-Response RSA-1024', err?.message);
+      notify('error', 'Chưa chạy được challenge-response RSA', err?.message);
     } finally {
       setBusy(false);
     }
@@ -97,7 +107,7 @@ export const CryptoInspectorPanel: React.FC = () => {
       await loadRsaPublicKey();
       notify('success', res.message);
     } catch (err: any) {
-      notify('error', 'Đăng ký Public Key thất bại', err?.message);
+      notify('error', 'Chưa đăng ký được khoá công khai', err?.message);
     } finally {
       setBusy(false);
     }
@@ -109,353 +119,256 @@ export const CryptoInspectorPanel: React.FC = () => {
     savedSnapshot && cipherDump && savedSnapshot.ciphertextHex === cipherDump.ciphertextHex;
 
   return (
-    <div className="space-y-4">
-      {/* Thanh chuyển 2 mô-đun Mật mã học Mốc 2 */}
-      <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900 border border-slate-800">
-        <button
-          type="button"
-          onClick={() => setSubTab('aes')}
-          className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-            subTab === 'aes'
-              ? 'bg-amber-400 text-slate-950'
-              : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          <KeyRound className="w-3.5 h-3.5" />
-          AES-128 & Bọc Khóa PIN
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('rsa')}
-          className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-            subTab === 'rsa'
-              ? 'bg-cyan-400 text-slate-950'
-              : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          <Fingerprint className="w-3.5 h-3.5" />
-          Xác Thực Thẻ RSA-1024
-        </button>
+    <div className="space-y-6">
+      <div className="segmented" role="group" aria-label="Loại kiểm tra">
+        {(
+          [
+            ['aes', 'AES-128 và bọc khoá'],
+            ['rsa', 'Xác thực RSA-1024'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={subTab === id}
+            onClick={() => setSubTab(id)}
+            className={`px-3 rounded-md text-xs font-medium transition-colors ${
+              subTab === id ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* ==================== SUB-TAB 1: AES-128-CBC & KEY WRAPPING ==================== */}
       {subTab === 'aes' && (
-        <div className="space-y-4">
-          <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4" />
-                  Bọc Khóa AES-128 Master Key (DEK) & Bản Mã EEPROM (INS 0x36)
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Đổi PIN chỉ bọc lại <code className="text-amber-200">Wrapped DEK (16B)</code>, giữ nguyên 100%{' '}
-                  <code className="text-cyan-300">Bản mã EEPROM (128B)</code>!
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {cipherDump && !cipherDump.isBlankCiphertext && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSavedSnapshot(cipherDump);
-                      notify(
-                        'info',
-                        'Đã chụp mốc Wrapped DEK & Ciphertext!',
-                        'Hãy thử Đổi mã PIN rồi quay lại bấm Làm mới để thấy Wrapped DEK thay đổi còn Ciphertext giữ nguyên!'
-                      );
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-[11px] font-semibold text-indigo-200 flex items-center gap-1"
+        <>
+          <section>
+            <SectionHead
+              title="Bản mã EEPROM"
+              description="INS 0x36. Đổi PIN chỉ bọc lại khoá DEK 16 byte, 128 byte bản mã giữ nguyên."
+              actions={
+                <>
+                  {cipherDump && !cipherDump.isBlankCiphertext && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setSavedSnapshot(cipherDump);
+                        notify(
+                          'info',
+                          'Đã lưu mốc đối chứng',
+                          'Đổi PIN rồi bấm Làm mới: Wrapped DEK sẽ khác, bản mã giữ nguyên.'
+                        );
+                      }}
+                    >
+                      Lưu mốc đối chứng
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={loadAesDump}
+                    icon={<RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />}
                   >
-                    <Camera className="w-3.5 h-3.5" />
-                    Chụp Mốc Đối Chứng
-                  </button>
-                )}
+                    Làm mới
+                  </Button>
+                </>
+              }
+            />
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={loadAesDump}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  Làm mới
-                </button>
-              </div>
-            </div>
-
-            {/* Banner chứng minh Bọc khóa sau khi đổi PIN */}
             {savedSnapshot && cipherDump && dekChanged && cipherUnchanged && (
-              <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/50 text-xs text-emerald-200 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4" />
-                  ĐỐI CHỨNG THÀNH CÔNG CƠ CHẾ BỌC KHÓA (KEY WRAPPING):
+              <div className="my-3 p-4 rounded-lg border border-line text-sm" role="status">
+                <div className="flex items-center gap-2 font-medium text-ink">
+                  <Dot tone="ok" />
+                  Bọc khoá hoạt động đúng
                 </div>
-                <p className="text-[11px] leading-relaxed">
-                  • <strong>KeyWrapVersion</strong> tăng từ <code>v{savedSnapshot.keyWrapVersion}</code> →{' '}
-                  <code>v{cipherDump.keyWrapVersion}</code>, <strong>Wrapped DEK (16B)</strong> đã đổi sang bản bọc mới.<br />
-                  • Trong khi đó <strong>128-Byte Bản Mã EEPROM giữ nguyên 100% từng byte</strong> và giải mã không mất bất kỳ dữ liệu nào!
+                <p className="mt-1 text-stone-600">
+                  Phiên bản bọc khoá tăng từ v{savedSnapshot.keyWrapVersion} lên v{cipherDump.keyWrapVersion} và Wrapped DEK
+                  đã đổi. 128 byte bản mã không đổi byte nào, dữ liệu vẫn giải mã đầy đủ.
                 </p>
               </div>
             )}
 
             {cipherDump ? (
-              <div className="space-y-2.5 text-xs">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-                    <div className="text-[10px] uppercase text-slate-500">Phiên bản Bọc khóa (KeyWrapVer)</div>
-                    <div className="font-mono font-bold text-amber-300 mt-0.5">
-                      Version #{cipherDump.keyWrapVersion} (AES-128 Dual Wrap)
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-                    <div className="text-[10px] uppercase text-slate-500">Trạng thái DEK trên RAM thẻ</div>
-                    <div className="font-mono font-bold mt-0.5">
-                      {reader?.cardStatus?.pinValidated ? (
-                        <span className="text-emerald-400">ĐÃ GIẢI BỌC TRÊN RAM (Mở)</span>
-                      ) : (
-                        <span className="text-rose-300">ĐÃ XÓA SẠCH KHỎI RAM (Khóa)</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-                  <div className="text-[10px] uppercase text-slate-500">
-                    Initialization Vector — AES-CBC IV (16 Bytes)
-                  </div>
-                  <div className="font-mono text-[11px] text-slate-300 mt-0.5 break-all">
-                    {cipherDump.ivHex}
-                  </div>
-                </div>
-
-                <div
-                  className={`p-2.5 rounded-lg border ${
-                    dekChanged
-                      ? 'bg-amber-950/30 border-amber-400/60'
-                      : 'bg-slate-950 border-slate-800'
-                  }`}
+              <dl className="divide-y divide-line border-y border-line">
+                <Row label="Phiên bản bọc khoá">
+                  <span className="tabular">v{cipherDump.keyWrapVersion}</span>
+                  <span className="text-stone-500"> · AES-128 dual wrap</span>
+                </Row>
+                <Row label="DEK trên RAM thẻ">
+                  {reader?.cardStatus?.pinValidated ? (
+                    <StatusBadge tone="ok">Đã giải bọc</StatusBadge>
+                  ) : (
+                    <StatusBadge tone="neutral">Đã xoá khỏi RAM</StatusBadge>
+                  )}
+                </Row>
+                <Row label="IV (AES-CBC, 16 byte)" mono>
+                  {cipherDump.ivHex}
+                </Row>
+                <Row
+                  label={
+                    <span className="flex items-center gap-2">
+                      Wrapped DEK
+                      {dekChanged && <StatusBadge tone="warn">Đã đổi</StatusBadge>}
+                    </span>
+                  }
+                  mono
                 >
-                  <div className="text-[10px] uppercase text-amber-300 font-semibold">
-                    Wrapped Master Key — AES_ECB(KEK_PIN, DEK) (16 Bytes)
-                  </div>
-                  <div className="font-mono text-[11px] text-amber-200 mt-0.5 break-all">
-                    {cipherDump.wrappedDekHex}
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-950 border border-rose-500/30">
-                  <div className="text-[11px] font-bold text-rose-300 mb-1 flex items-center justify-between">
-                    <span>1. BẢN MÃ LƯU TRỰC TIẾP TRÊN EEPROM (AES-128-CBC CIPHERTEXT)</span>
-                    <span className="font-mono text-[10px]">128 Bytes</span>
-                  </div>
-                  <pre className="font-mono text-[11px] leading-relaxed text-rose-200/90 whitespace-pre-wrap break-all">
-                    {cipherDump.ciphertextHex}
-                  </pre>
-                </div>
-              </div>
+                  {cipherDump.wrappedDekHex}
+                </Row>
+                <Row label="Bản mã, 128 byte" mono>
+                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">{cipherDump.ciphertextHex}</pre>
+                </Row>
+              </dl>
             ) : (
-              <div className="text-xs text-slate-500 text-center py-4">
-                Chưa kết nối thẻ hoặc thẻ chưa phát hành dữ liệu.
-              </div>
+              <p className="py-6 text-sm text-stone-500">Chưa có thẻ hoặc thẻ chưa được phát hành.</p>
             )}
-          </div>
+          </section>
 
-          {/* Đối chiếu với Bản Rõ sau khi giải mã bằng PIN */}
-          {unlockedCard ? (
-            <div className="space-y-3">
-              <div className="p-3 rounded-xl bg-slate-950 border border-emerald-500/40">
-                <div className="text-[11px] font-bold text-emerald-300 mb-1 flex items-center justify-between">
-                  <span>2. BẢN RÕ SAU KHI GIẢI MÃ BẰNG DEK TRÊN RAM (PLAINTEXT)</span>
-                  <span className="font-mono text-[10px]">CRC-16: 0x{unlockedCard.profile.crc16} ✓</span>
-                </div>
-                <pre className="font-mono text-[11px] leading-relaxed text-emerald-300 whitespace-pre-wrap break-all">
-                  {unlockedCard.rawHex}
-                </pre>
-              </div>
+          <section>
+            <SectionHead
+              title="Bản rõ sau giải mã"
+              description="Thẻ giải bọc DEK trên RAM sau khi xác thực PIN, rồi giải mã 128 byte để đối chiếu."
+            />
+            {unlockedCard ? (
+              <>
+                <dl className="divide-y divide-line border-y border-line">
+                  <Row label="CRC-16">
+                    <span className="font-mono">0x{unlockedCard.profile.crc16}</span>
+                    <span className="text-stone-500"> · khớp</span>
+                  </Row>
+                  <Row label="Bản rõ, 128 byte" mono>
+                    <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">{unlockedCard.rawHex}</pre>
+                  </Row>
+                </dl>
 
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-amber-400" />
-                  13 Phân đoạn Dữ liệu Khách hàng Giải mã từ 128-Byte
+                <h4 className="mt-6 mb-2 text-sm font-medium text-ink">
+                  {unlockedCard.segments.length} trường dữ liệu
+                </h4>
+                <div className="overflow-x-auto border-y border-line">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs text-stone-500 border-b border-line">
+                        <th scope="col" className="font-medium pr-3 py-2">Offset</th>
+                        <th scope="col" className="font-medium px-3 py-2">Trường</th>
+                        <th scope="col" className="font-medium pl-3 py-2">Giá trị</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {unlockedCard.segments.map((seg) => (
+                        <tr key={seg.offset} className="align-top">
+                          <td className="pr-3 py-2 font-mono text-xs text-stone-500 whitespace-nowrap">
+                            {seg.offset} · {seg.size}B
+                          </td>
+                          <td className="px-3 py-2 text-stone-600">{seg.field}</td>
+                          <td className="pl-3 py-2 min-w-0">
+                            <div className="text-ink">{seg.decodedValue}</div>
+                            <div className="font-mono text-xs text-stone-400 break-all">{seg.hex}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden">
-                  {unlockedCard.segments.map((seg) => (
-                    <div key={seg.offset} className="p-2.5 text-xs space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
-                          [{seg.offset}] ({seg.size}B)
-                        </span>
-                        <span className="font-semibold text-slate-200">{seg.field}</span>
-                      </div>
-                      <div className="text-amber-200 font-medium">{seg.decodedValue}</div>
-                      <div className="font-mono text-[10px] text-slate-500 break-all">{seg.hex}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-4 rounded-xl bg-slate-900/60 border border-dashed border-slate-800 text-center space-y-1.5">
-              <Lock className="w-5 h-5 text-amber-400 mx-auto" />
-              <div className="text-xs font-semibold text-slate-200">
-                Bản rõ 128-Byte đang khóa — Chỉ thấy được Bản Mã AES-128 ở trên!
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Xác thực mã PIN ở Phân hệ 1 để thẻ giải bọc khóa <code>sessionDek</code> trên RAM và giải mã bản rõ đối chiếu.
+              </>
+            ) : (
+              <p className="py-4 text-sm text-stone-500 border-y border-line">
+                Bản rõ đang khoá. Xác thực PIN ở trang Thẻ để thẻ giải bọc <code className="font-mono">sessionDek</code> và
+                hiện dữ liệu.
               </p>
-            </div>
-          )}
-        </div>
+            )}
+          </section>
+        </>
       )}
 
-      {/* ==================== SUB-TAB 2: RSA-1024 CHALLENGE-RESPONSE ==================== */}
       {subTab === 'rsa' && (
-        <div className="space-y-4">
-          <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                  <Fingerprint className="w-4 h-4" />
-                  Định Danh Phần Cứng RSA-1024 & Xác Thực JWK (INS 0x40 / 0x42 / 0x44)
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Private Key nằm cố định trong chip thẻ; Backend dựng Public Key bằng JWK (<code>node:crypto</code>) để chống thẻ clone.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={loadRsaPublicKey}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                Đọc khóa RSA
-              </button>
-            </div>
+        <>
+          <section>
+            <SectionHead
+              title="Khoá công khai RSA-1024"
+              description="INS 0x40, 0x42, 0x44. Khoá riêng nằm cố định trong chip. Máy chủ dựng khoá công khai dạng JWK để phát hiện thẻ sao chép."
+              actions={
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={loadRsaPublicKey}
+                  icon={<RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />}
+                >
+                  Đọc khoá
+                </Button>
+              }
+            />
 
             {pubKeyInfo ? (
-              <div className="space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-                  <div>
-                    <div className="text-[10px] uppercase text-slate-500">SHA-256 Key Fingerprint</div>
-                    <div className="font-mono text-[11px] font-bold text-cyan-300 mt-0.5">
-                      {pubKeyInfo.jwk.fingerprintSha256}
-                    </div>
-                  </div>
+              <>
+                <dl className="divide-y divide-line border-y border-line">
+                  <Row label="Vân tay SHA-256" mono>
+                    {pubKeyInfo.jwk.fingerprintSha256}
+                  </Row>
+                  <Row label="Sổ cái tin cậy">
+                    {pubKeyInfo.isRegisteredInBackend ? (
+                      <StatusBadge tone="ok">Đã đăng ký</StatusBadge>
+                    ) : (
+                      <Button size="sm" onClick={handleRegisterCurrentKey}>
+                        Đăng ký khoá
+                      </Button>
+                    )}
+                  </Row>
+                  <Row label="Số mũ e" mono>
+                    {pubKeyInfo.jwk.e} · 0x{pubKeyInfo.exponentHex.replace(/\s/g, '')}
+                  </Row>
+                  <Row label={`Modulus n, ${pubKeyInfo.jwk.modulusBits} bit`} mono>
+                    {pubKeyInfo.jwk.n}
+                  </Row>
+                </dl>
 
-                  {pubKeyInfo.isRegisteredInBackend ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
-                      ĐÃ ĐĂNG KÝ SỔ CÁI TIN CẬY
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleRegisterCurrentKey}
-                      className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-bold text-[11px]"
-                    >
-                      + Đăng ký khóa này vào Sổ cái
-                    </button>
-                  )}
+                <div className="mt-4 flex flex-wrap gap-3">
+                  <Button variant="primary" disabled={busy} onClick={() => handleRunChallenge(false)}>
+                    Xác thực thẻ
+                  </Button>
+                  <Button disabled={busy} onClick={() => handleRunChallenge(true)}>
+                    Giả lập thẻ sao chép
+                  </Button>
                 </div>
-
-                <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                    <span>JWK Public Key (node:crypto • {pubKeyInfo.jwk.modulusBits} bits)</span>
-                    <span>e = "{pubKeyInfo.jwk.e}" (0x{pubKeyInfo.exponentHex.replace(/\s/g, '')})</span>
-                  </div>
-                  <div className="font-mono text-[10px] text-slate-300 break-all">
-                    n = "{pubKeyInfo.jwk.n}"
-                  </div>
-                </div>
-
-                {/* 2 Nút kiểm thử thực chiến: Thẻ thật vs Giả lập Thẻ giả */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRunChallenge(false)}
-                    className="py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <Zap className="w-4 h-4" />
-                    Test Xác Thực Thẻ Thật (RSA-1024)
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRunChallenge(true)}
-                    className="py-2.5 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <Bug className="w-4 h-4 text-rose-400" />
-                    Giả Lập Thẻ Clone / Sai Chữ Ký
-                  </button>
-                </div>
-              </div>
+              </>
             ) : (
-              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400 text-center">
-                Thẻ đang cắm là thẻ trắng chưa sinh cặp khóa RSA-1024. Hãy phát hành thẻ trước!
-              </div>
+              <p className="py-4 text-sm text-stone-500 border-y border-line">
+                Thẻ trắng chưa có cặp khoá RSA. Phát hành thẻ trước rồi đọc lại.
+              </p>
             )}
-          </div>
+          </section>
 
-          {/* Kết quả chi tiết phiên Challenge-Response */}
           {challengeReport && (
-            <div
-              className={`p-4 rounded-xl border space-y-2.5 text-xs ${
-                challengeReport.authentic
-                  ? 'bg-emerald-950/25 border-emerald-500/50'
-                  : 'bg-rose-950/30 border-rose-500/50'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`font-extrabold flex items-center gap-1.5 ${
-                    challengeReport.authentic ? 'text-emerald-300' : 'text-rose-300'
-                  }`}
+            <section className="p-4 rounded-lg border border-line" aria-live="polite">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-2 text-sm font-medium text-ink">
+                  <Dot tone={challengeReport.authentic ? 'ok' : 'error'} />
+                  {challengeReport.authentic ? 'Thẻ hợp lệ' : 'Chữ ký không khớp, nghi thẻ giả'}
+                </span>
+                <span className="text-xs text-stone-500 tabular">{challengeReport.elapsedMs} ms</span>
+              </div>
+              <p className="mt-2 text-sm text-stone-600">{challengeReport.verdictMessage}</p>
+              <dl className="mt-3 divide-y divide-line border-t border-line">
+                <Row label="Challenge, 16 byte" mono>
+                  {challengeReport.challengeHex}
+                </Row>
+                <Row
+                  label={
+                    <>
+                      Chữ ký, 128 byte
+                      {challengeReport.tamperedSimulation && (
+                        <span className="block text-xs text-stone-500">đã đảo bit byte[0]</span>
+                      )}
+                    </>
+                  }
+                  mono
                 >
-                  {challengeReport.authentic ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <ShieldAlert className="w-4 h-4" />
-                  )}
-                  {challengeReport.authentic
-                    ? 'VERIFIED — THẺ THẬT CHÍNH HÃNG'
-                    : 'REJECTED — PHÁT HIỆN CHỮ KÝ / THẺ GIẢ MẠO'}
-                </span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {challengeReport.elapsedMs} ms
-                </span>
-              </div>
-
-              <p className="text-slate-200">{challengeReport.verdictMessage}</p>
-
-              <div className="p-2.5 rounded-lg bg-slate-950 font-mono text-[10px] space-y-1.5">
-                <div>
-                  <span className="text-slate-500">1. Random Challenge (16B Backend → Card): </span>
-                  <div className="text-cyan-300 break-all mt-0.5">
-                    {challengeReport.challengeHex}
-                  </div>
-                </div>
-                <div>
-                  <span className="text-slate-500">
-                    2. RSA-1024 Signature (128B Card → Backend
-                    {challengeReport.tamperedSimulation ? ' • ĐÃ ĐẢO BIT GIẢ MẠO BYTE[0]' : ''}):
-                  </span>
-                  <div
-                    className={`break-all mt-0.5 ${
-                      challengeReport.signatureValid ? 'text-emerald-300' : 'text-rose-400'
-                    }`}
-                  >
-                    {challengeReport.signatureHex}
-                  </div>
-                </div>
-              </div>
-            </div>
+                  <span className={challengeReport.signatureValid ? '' : 'text-red-700'}>{challengeReport.signatureHex}</span>
+                </Row>
+              </dl>
+            </section>
           )}
-        </div>
+        </>
       )}
     </div>
   );

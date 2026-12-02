@@ -1,0 +1,17 @@
+**/node_modules
+**/dist
+**/.env
+!**/.env.example
+**/*.db
+**/*.db-journal
+.git
+.gitignore
+.claude
+.vscode
+applet
+docs
+design-system
+*.md
+!README.md
+docker-compose.yml
+**/Dockerfile

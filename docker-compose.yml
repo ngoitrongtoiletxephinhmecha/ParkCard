@@ -1,0 +1,39 @@
+name: parkcard
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: parkcard-backend:latest
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      # PC/SC (winscard.dll) chỉ có trên Windows -> trong container Linux dùng thẻ ảo Mock
+      CARD_MODE: mock
+      # backend/src/db/prisma.ts đọc PRISMA_TEST_DB_URL; prisma CLI đọc DATABASE_URL
+      DATABASE_URL: file:/data/parksmart.db
+      PRISMA_TEST_DB_URL: file:/data/parksmart.db
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      ADMIN_MASTER_KEY: ${ADMIN_MASTER_KEY:-99999999}
+      AUTH_SECRET: ${AUTH_SECRET:?Hãy đặt AUTH_SECRET trong file .env (xem .env.docker.example)}
+    volumes:
+      - parkcard-data:/data
+    expose:
+      - "3001"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: parkcard-frontend:latest
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+volumes:
+  parkcard-data:

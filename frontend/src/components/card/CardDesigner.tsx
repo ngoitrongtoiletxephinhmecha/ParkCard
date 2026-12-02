@@ -1,19 +1,25 @@
 import React, { useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
-import { Download, Palette, Save, Sparkles, RotateCw } from 'lucide-react';
+import { Download } from 'lucide-react';
 import {
   CARD_THEMES,
   SmartCardBackFace,
   SmartCardFrontFace,
   SmartCardVisual,
 } from './SmartCardVisual';
-import { CardDesignConfig, CustomerCardData } from '../../types/parksmart';
+import { CustomerCardData } from '../../types/parksmart';
 import { api } from '../../services/api';
 import { useCardContext } from '../../context/CardContext';
+import { Button, Field, Panel } from '../ui';
 
 interface CardDesignerProps {
   profile: Partial<CustomerCardData>;
 }
+
+const choice = (selected: boolean) =>
+  `rounded-lg border text-left transition-colors ${
+    selected ? 'border-ink ring-1 ring-ink bg-white' : 'border-stone-300 bg-white hover:border-stone-400'
+  }`;
 
 export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
   const { draftDesign, setDraftDesign, unlockedCard, setUnlockedCard, notify } = useCardContext();
@@ -39,9 +45,9 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
       link.download = `${cardCode}_${mode === 'front' ? 'Front' : 'BothSides'}.png`;
       link.href = dataUrl;
       link.click();
-      notify('success', 'Đã xuất ảnh PNG chất lượng cao (3x DPI)!', link.download);
+      notify('success', 'Đã xuất ảnh PNG', link.download);
     } catch (err: any) {
-      notify('error', 'Xuất ảnh thẻ PNG thất bại', err?.message);
+      notify('error', 'Chưa xuất được ảnh thẻ', err?.message);
     } finally {
       setExporting(false);
     }
@@ -53,51 +59,28 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
       const cardId = profile.cardId || 'PK-2026-0001';
       await api.saveCardDesign(cardId, draftDesign);
 
-      // Nếu phiên PIN thẻ đang mở, đồng bộ luôn mã Theme (byte [84]) xuống EEPROM 128-byte của thẻ thật!
+      // Nếu phiên PIN thẻ đang mở, đồng bộ luôn mã Theme (byte [84]) xuống EEPROM 128-byte của thẻ thật
       if (unlockedCard) {
         const res = await api.updateCardData({
           themeId: draftDesign.themeId,
           design: draftDesign,
         });
         setUnlockedCard(res.data);
-        notify(
-          'success',
-          'Đã lưu thiết kế & đồng bộ Theme xuống byte [84] trên EEPROM thẻ thông minh!'
-        );
+        notify('success', 'Đã lưu mẫu và ghi mã màu lên thẻ', 'Byte 84 trên EEPROM đã cập nhật.');
       } else {
-        notify(
-          'info',
-          'Đã lưu mẫu thiết kế mặt thẻ!',
-          'Mở khóa PIN nếu muốn ghi mã Theme trực tiếp xuống khối 128-byte trên thẻ.'
-        );
+        notify('info', 'Đã lưu mẫu thẻ', 'Xác thực PIN nếu muốn ghi mã màu xuống thẻ.');
       }
     } catch (err: any) {
-      notify('error', 'Không thể lưu thiết kế thẻ', err?.message);
+      notify('error', 'Chưa lưu được mẫu thẻ', err?.message);
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-      {/* Cột trái: Bản xem trước lật 3D + Xuất PNG */}
-      <div className="xl:col-span-5 space-y-4">
-        <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-sm text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-cyan-400" />
-              Mô phỏng 3D Mặt trước & Mặt sau
-            </h3>
-            <button
-              type="button"
-              onClick={() => setFlipped((f) => !f)}
-              className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 flex items-center gap-1"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-              {flipped ? 'Xem Mặt trước' : 'Xem Mặt sau'}
-            </button>
-          </div>
-
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      <div className="xl:col-span-5">
+        <Panel title="Xem trước" description="Bấm vào thẻ để lật mặt.">
           <SmartCardVisual
             profile={{ ...profile, themeId: draftDesign.themeId }}
             design={draftDesign}
@@ -105,39 +88,35 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
             onFlipChange={setFlipped}
           />
 
-          <div className="grid grid-cols-2 gap-2.5 pt-2">
-            <button
-              type="button"
+          <div className="mt-6 flex flex-wrap gap-3">
+            <Button
               onClick={() => handleExportPng('front')}
               disabled={exporting}
-              className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition disabled:opacity-50"
+              icon={<Download className="w-4 h-4" />}
             >
-              <Download className="w-4 h-4" />
-              Xuất PNG Mặt trước
-            </button>
-            <button
-              type="button"
+              Xuất mặt trước
+            </Button>
+            <Button
               onClick={() => handleExportPng('dual')}
               disabled={exporting}
-              className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition disabled:opacity-50"
+              icon={<Download className="w-4 h-4" />}
             >
-              <Download className="w-4 h-4 text-cyan-400" />
-              Xuất PNG Cả 2 Mặt
-            </button>
+              Xuất cả hai mặt
+            </Button>
           </div>
-        </div>
+        </Panel>
 
         {/* Khung ẩn độ phân giải chuẩn phục vụ html-to-image */}
         <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
-          <div ref={exportFrontRef} className="w-[460px] p-4 bg-slate-950">
+          <div ref={exportFrontRef} className="w-[460px] p-4 bg-ground">
             <SmartCardFrontFace
               profile={{ ...profile, themeId: draftDesign.themeId }}
               design={draftDesign}
             />
           </div>
-          <div ref={exportDualRef} className="w-[480px] p-6 bg-slate-950 space-y-5">
-            <div className="text-xs font-mono text-cyan-400 uppercase tracking-widest">
-              PARKSMART CARD PRINT SHEET • {profile.cardId || 'PK-2026-0001'}
+          <div ref={exportDualRef} className="w-[480px] p-6 bg-ground space-y-6">
+            <div className="text-xs font-mono text-stone-500">
+              ParkSmart · {profile.cardId || 'PK-2026-0001'}
             </div>
             <SmartCardFrontFace
               profile={{ ...profile, themeId: draftDesign.themeId }}
@@ -151,134 +130,107 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
         </div>
       </div>
 
-      {/* Cột phải: Bảng tùy chỉnh giao diện thẻ */}
-      <div className="xl:col-span-7 p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div>
-            <h3 className="font-semibold text-base text-white flex items-center gap-2">
-              <Palette className="w-4 h-4 text-amber-400" />
-              Trình Thiết Kế Phôi Thẻ ParkSmart (Card Studio)
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Tùy biến màu phôi thẻ, họa tiết bảo안, chip đồng ISO 7816 và đồng bộ mã Theme lên thẻ
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleSyncDesignToCard}
-            disabled={saving}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            {unlockedCard ? 'Lưu & Ghi lên Thẻ' : 'Lưu Thiết Kế'}
-          </button>
-        </div>
+      <div className="xl:col-span-7">
+        <Panel
+          title="Thiết kế thẻ"
+          description="Chọn màu phôi, hoạ tiết và nội dung in trên thẻ."
+          actions={
+            <Button variant="primary" onClick={handleSyncDesignToCard} loading={saving}>
+              {unlockedCard ? 'Lưu và ghi lên thẻ' : 'Lưu mẫu'}
+            </Button>
+          }
+        >
+          <div className="space-y-8">
+            <fieldset>
+              <legend className="field-label">Màu phôi</legend>
+              <p className="-mt-1 mb-3 text-xs text-stone-500">Lưu tại byte 84 trên EEPROM.</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {CARD_THEMES.map((theme) => {
+                  const selected = draftDesign.themeId === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setDraftDesign((d) => ({ ...d, themeId: theme.id }))}
+                      className={`p-2 ${choice(selected)}`}
+                    >
+                      <div className={`h-14 w-full rounded-md bg-gradient-to-br ${theme.gradient}`} aria-hidden="true" />
+                      <div className="mt-2 px-1 text-sm text-ink truncate">{theme.name}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
 
-        {/* Chọn 1 trong 6 chủ đề màu sắc */}
-        <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-            1. Bảng màu Phôi thẻ (Lưu tại Byte [84] trên EEPROM)
-          </label>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {CARD_THEMES.map((theme) => {
-              const selected = draftDesign.themeId === theme.id;
-              return (
-                <button
-                  key={theme.id}
-                  type="button"
-                  onClick={() => setDraftDesign((d) => ({ ...d, themeId: theme.id }))}
-                  className={`p-2.5 rounded-xl border text-left transition ${
-                    selected
-                      ? 'border-cyan-400 bg-cyan-500/10'
-                      : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                  }`}
-                >
-                  <div className={`h-6 w-full rounded-lg bg-gradient-to-r ${theme.gradient} mb-2`} />
-                  <div className="text-xs font-medium text-slate-200 truncate">{theme.name}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+            <fieldset>
+              <legend className="field-label">Hoạ tiết mặt trước</legend>
+              <div className="inline-flex flex-wrap h-auto p-1 rounded-lg border border-stone-300 bg-white gap-1">
+                {(
+                  [
+                    ['aurora', 'Cực quang'],
+                    ['circuit', 'Vi mạch'],
+                    ['waves', 'Sóng nước'],
+                    ['stars', 'Ngân hà'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    aria-pressed={draftDesign.patternStyle === val}
+                    onClick={() => setDraftDesign((d) => ({ ...d, patternStyle: val }))}
+                    className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
+                      draftDesign.patternStyle === val ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
 
-        {/* Họa tiết chìm */}
-        <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-            2. Họa tiết bảo an mặt trước
-          </label>
-          <div className="grid grid-cols-4 gap-2">
-            {(
-              [
-                ['aurora', 'Cực quang'],
-                ['circuit', 'Vi mạch'],
-                ['waves', 'Sóng nước'],
-                ['stars', 'Ngân hà'],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setDraftDesign((d) => ({ ...d, patternStyle: val }))}
-                className={`py-2 px-3 rounded-xl text-xs font-medium border transition ${
-                  draftDesign.patternStyle === val
-                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Tiêu đề phụ & Khẩu hiệu in trên thẻ */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Dòng tiêu đề khu vui chơi</label>
-            <input
-              type="text"
-              maxLength={38}
-              value={draftDesign.parkSubtitle}
-              onChange={(e) => setDraftDesign((d) => ({ ...d, parkSubtitle: e.target.value }))}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Nhãn danh hiệu chủ thẻ</label>
-            <input
-              type="text"
-              maxLength={38}
-              value={draftDesign.customTagline}
-              onChange={(e) => setDraftDesign((d) => ({ ...d, customTagline: e.target.value }))}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500"
-            />
-          </div>
-        </div>
-
-        {/* Các công tắc thành phần phần cứng trên phôi thẻ */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-          {(
-            [
-              ['showChip', 'Chip đồng ISO'],
-              ['showContactless', 'Biểu tượng NFC'],
-              ['showQrBack', 'Mã QR mặt sau'],
-              ['holoFinish', 'Phủ Hologram'],
-            ] as const
-          ).map(([field, label]) => (
-            <label
-              key={field}
-              className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer text-xs text-slate-300"
-            >
-              <input
-                type="checkbox"
-                checked={draftDesign[field]}
-                onChange={(e) => setDraftDesign((d) => ({ ...d, [field]: e.target.checked }))}
-                className="rounded accent-cyan-500"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field
+                label="Dòng tiêu đề"
+                maxLength={38}
+                value={draftDesign.parkSubtitle}
+                onChange={(e) => setDraftDesign((d) => ({ ...d, parkSubtitle: e.target.value }))}
+                hint="Tối đa 38 ký tự."
               />
-              <span>{label}</span>
-            </label>
-          ))}
-        </div>
+              <Field
+                label="Danh hiệu chủ thẻ"
+                maxLength={38}
+                value={draftDesign.customTagline}
+                onChange={(e) => setDraftDesign((d) => ({ ...d, customTagline: e.target.value }))}
+                hint="Tối đa 38 ký tự."
+              />
+            </div>
+
+            <fieldset>
+              <legend className="field-label">Thành phần trên phôi</legend>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
+                {(
+                  [
+                    ['showChip', 'Chip tiếp xúc ISO 7816'],
+                    ['showContactless', 'Biểu tượng không tiếp xúc'],
+                    ['showQrBack', 'Mã QR mặt sau'],
+                    ['holoFinish', 'Lớp phủ hologram'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label key={field} className="flex items-center gap-3 text-sm text-ink cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftDesign[field]}
+                      onChange={(e) => setDraftDesign((d) => ({ ...d, [field]: e.target.checked }))}
+                      className="w-4 h-4 accent-[#2563EB]"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </div>
+        </Panel>
       </div>
     </div>
   );

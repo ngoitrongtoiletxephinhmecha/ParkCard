@@ -26,6 +26,16 @@ router.post('/mode', async (req: Request, res: Response, next: NextFunction) => 
       return;
     }
     pcscBridge.setMode(mode);
+    if (mode === 'pcsc') {
+      const activeSlotId = pcscBridge.getDeckOverview().activeSlotId;
+      if (activeSlotId) {
+        try {
+          await pcscBridge.insertSlot(activeSlotId);
+        } catch {
+          // Ignore if JCIDE simulator is not connected
+        }
+      }
+    }
     const snapshot = await pcscBridge.getReaderStatusSnapshot(false);
 
     if (snapshot.cardPresent && snapshot.cardStatus?.rsaReady && snapshot.publicPeek?.cardId) {
@@ -105,11 +115,12 @@ router.post('/deck/insert/:slotId', async (req: Request, res: Response, next: Ne
     }
 
     const readerStatus = await pcscBridge.getReaderStatusSnapshot(true);
+    const lockSuffix = slot.pinLocked ? ' (Thẻ đang bị khoá PIN · 0/3 lượt)' : '';
     res.json({
       ok: true,
       message: syncedToJcide
-        ? `Đã đút "${slot.fullName}" vào đầu đọc, đồng bộ dữ liệu & khóa RSA với chip JCIDE!`
-        : `Đã đút "${slot.fullName}" (${slot.slotId}) vào đầu đọc!`,
+        ? `Đã đưa "${slot.fullName}" vào đầu đọc và đồng bộ với chip JCIDE${lockSuffix}.`
+        : `Đã đưa "${slot.fullName}" (${slot.slotId}) vào đầu đọc${lockSuffix}.`,
       data: {
         slot,
         deck: pcscBridge.getDeckOverview(),

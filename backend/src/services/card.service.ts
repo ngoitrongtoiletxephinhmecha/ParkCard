@@ -141,6 +141,18 @@ export class CardService {
           },
         });
       }
+    } else {
+      const active = pcscBridge.getActiveSlotSummary();
+      if (active && !active.isBlank && active.pinTriesRemaining < 3) {
+        try {
+          await pcscBridge.insertSlot(active.slotId);
+          if (active.cardId) {
+            await this.registerCurrentCardPublicKey(active.cardId);
+          }
+        } catch {
+          // Ignore if JCIDE reader is not open at server boot
+        }
+      }
     }
   }
 
@@ -209,6 +221,40 @@ export class CardService {
       ...snapshot,
       cardStatus,
     };
+  }
+
+  /**
+   * Đồng bộ số lượt thử PIN còn lại vào cả Khay Thẻ Ảo trên RAM và bảng CardMember trong SQLite
+   */
+  private async persistPinTriesState(
+    triesRemaining: number,
+    explicitCardId?: string
+  ): Promise<void> {
+    const bounded = Math.max(0, Math.min(3, Math.round(triesRemaining)));
+    pcscBridge.syncActiveSlotState({ pinTriesRemaining: bounded });
+
+    let cardId = explicitCardId || pcscBridge.getActiveSlotSummary()?.cardId || '';
+    if (!cardId) {
+      try {
+        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
+        if (peek.status.ok) {
+          cardId = decodePublicPeek(peek.data).cardId;
+        }
+      } catch {
+        // Ignore peek error
+      }
+    }
+
+    if (cardId) {
+      try {
+        await prisma.cardMember.updateMany({
+          where: { cardId },
+          data: { pinTriesRemaining: bounded },
+        });
+      } catch {
+        // Ignore optional DB sync error
+      }
+    }
   }
 
   /**
@@ -335,6 +381,7 @@ export class CardService {
             keyFingerprint: fp,
             keyWrapVersion: 1,
             mockPinBackup: pin,
+            pinTriesRemaining: 3,
             txCounter: 1,
             lastSyncedCrc: crcHex,
             parkSubtitle: payload.design?.parkSubtitle || 'WONDERLAND RESORT & THEME PARK',
@@ -364,6 +411,7 @@ export class CardService {
             keyFingerprint: fp,
             keyWrapVersion: 1,
             mockPinBackup: pin,
+            pinTriesRemaining: 3,
             txCounter: 1,
             lastSyncedCrc: crcHex,
           },
@@ -419,11 +467,16 @@ export class CardService {
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
     const cardStatus = statusAfter.status.ok ? parseCardStatusBytes(statusAfter.data) : null;
 
+    const effectiveTries = res.status.ok
+      ? 3
+      : (res.status.triesRemaining ?? cardStatus?.pinTriesRemaining ?? 0);
+    await this.persistPinTriesState(effectiveTries);
+
     if (!res.status.ok) {
       throw new SmartCardError(res.status.message, 401, {
         swHex: res.status.swHex,
-        triesRemaining: res.status.triesRemaining ?? cardStatus?.pinTriesRemaining,
-        isLocked: res.status.isLocked ?? cardStatus?.pinLocked,
+        triesRemaining: effectiveTries,
+        isLocked: res.status.isLocked ?? (cardStatus?.pinLocked || effectiveTries === 0),
       });
     }
 
@@ -450,17 +503,23 @@ export class CardService {
 
     const res = await pcscBridge.execute(buildChangePin(cleanOld, cleanNew));
     if (!res.status.ok) {
+      const statusErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
+      const parsedErr = statusErr.status.ok ? parseCardStatusBytes(statusErr.data) : null;
+      const triesAfterErr = res.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
+      if (typeof triesAfterErr === 'number') {
+        await this.persistPinTriesState(triesAfterErr);
+      }
       throw new SmartCardError(res.status.message, 400, {
         swHex: res.status.swHex,
-        triesRemaining: res.status.triesRemaining,
-        isLocked: res.status.isLocked,
+        triesRemaining: triesAfterErr,
+        isLocked: res.status.isLocked ?? parsedErr?.pinLocked,
       });
     }
 
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
     pcscBridge.syncActiveSlotState({ pin: cleanNew, pinTriesRemaining: 3 });
 
-    // Đồng bộ keyWrapVersion vào CSDL
+    // Đồng bộ keyWrapVersion & khôi phục 3 lượt thử vào CSDL
     try {
       const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
       const cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
@@ -470,6 +529,7 @@ export class CardService {
           data: {
             keyWrapVersion: { increment: 1 },
             mockPinBackup: cleanNew,
+            pinTriesRemaining: 3,
           },
         });
       }
@@ -505,6 +565,7 @@ export class CardService {
 
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
     pcscBridge.syncActiveSlotState({ pin: cleanNewPin, pinTriesRemaining: 3 });
+    await this.persistPinTriesState(3);
 
     if (cleanNewPin) {
       try {
@@ -516,6 +577,7 @@ export class CardService {
             data: {
               keyWrapVersion: { increment: 1 },
               mockPinBackup: cleanNewPin,
+              pinTriesRemaining: 3,
             },
           });
         }
@@ -551,12 +613,18 @@ export class CardService {
     if (pinIfNeeded) {
       const verifyRes = await pcscBridge.execute(buildVerifyPin(pinIfNeeded.trim()));
       if (!verifyRes.status.ok) {
+        const stErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
+        const parsedSt = stErr.status.ok ? parseCardStatusBytes(stErr.data) : null;
+        const effectiveTries =
+          verifyRes.status.triesRemaining ?? parsedSt?.pinTriesRemaining ?? 0;
+        await this.persistPinTriesState(effectiveTries);
         throw new SmartCardError(verifyRes.status.message, 401, {
           swHex: verifyRes.status.swHex,
-          triesRemaining: verifyRes.status.triesRemaining,
-          isLocked: verifyRes.status.isLocked,
+          triesRemaining: effectiveTries,
+          isLocked: verifyRes.status.isLocked ?? (parsedSt?.pinLocked || effectiveTries === 0),
         });
       }
+      await this.persistPinTriesState(3);
     }
 
     const readRes = await pcscBridge.execute(buildReadData(false));

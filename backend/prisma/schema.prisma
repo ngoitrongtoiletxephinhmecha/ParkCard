@@ -41,9 +41,10 @@ model CardMember {
   // Giai đoạn 2: Định danh mật mã RSA-1024 & Bọc khóa AES-128
   publicKeyMod   String?
   publicKeyExp   String?
-  keyFingerprint String?
-  keyWrapVersion Int               @default(1)
-  mockPinBackup  String            @default("123456")
+  keyFingerprint    String?
+  keyWrapVersion    Int               @default(1)
+  mockPinBackup     String            @default("123456")
+  pinTriesRemaining Int               @default(3)
 
   // Giai đoạn 3: Đồng bộ giao dịch nguyên tử Thẻ <-> CSDL
   txCounter      Int               @default(1)

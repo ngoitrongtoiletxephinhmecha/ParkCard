@@ -79,7 +79,11 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
                 >
                   <div className={`flex items-center justify-between gap-2 text-xs ${canDelete ? 'pr-8' : ''}`}>
                     <span className="font-mono text-stone-500">{slot.slotId}</span>
-                    {active ? (
+                    {active && slot.pinLocked ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                        <Dot tone="error" /> Trong đầu đọc · Đã khoá PIN
+                      </span>
+                    ) : active ? (
                       <span className="inline-flex items-center gap-1.5 font-medium text-ink">
                         <Dot tone="info" /> Trong đầu đọc
                       </span>

@@ -306,6 +306,7 @@ class PcscBridge {
     activeSlotId = 'SLOT-01';
     nextSlotSeq = 4;
     appletSelected = false;
+    swappingSlot = false;
     apduLogs = [];
     logCounter = 1;
     queue = Promise.resolve();
@@ -390,6 +391,12 @@ class PcscBridge {
             return null;
         return this.cardDeck.find((s) => s.slotId === this.activeSlotId) || null;
     }
+    getActiveSlotSummary() {
+        const slot = this.getActiveMockSlot();
+        if (!slot)
+            return null;
+        return slot.simulator.toSummary(slot.slotId, slot.label, true);
+    }
     /**
      * Trả về danh sách tất cả các thẻ trong Khay Thẻ Ảo
      */
@@ -450,6 +457,11 @@ class PcscBridge {
                     txCounter: m.txCounter || 1,
                 },
             });
+            if (typeof m.pinTriesRemaining === 'number') {
+                sim.syncFromRealCardState({
+                    pinTriesRemaining: Math.max(0, Math.min(3, m.pinTriesRemaining)),
+                });
+            }
             rebuilt.push({
                 slotId: m.slotId,
                 label: `Thẻ ${m.cardId}`,
@@ -530,6 +542,8 @@ class PcscBridge {
         if (!target) {
             throw new Error(`Không tìm thấy phôi thẻ ${slotId} trong khay.`);
         }
+        const summaryBeforeSwap = target.simulator.toSummary(target.slotId, target.label, true);
+        const savedTries = summaryBeforeSwap.pinInitialized ? summaryBeforeSwap.pinTriesRemaining : 3;
         const previous = this.getActiveMockSlot();
         if (previous) {
             previous.simulator.resetSession();
@@ -538,24 +552,38 @@ class PcscBridge {
         this.activeSlotId = slotId;
         this.appletSelected = false;
         let syncedToJcide = false;
-        // Nếu đang ở chế độ PC/SC và JCIDE đang chạy, nạp luôn dữ liệu của phôi thẻ được chọn vào chip JCIDE!
+        // Nếu đang ở chế độ PC/SC và JCIDE đang chạy, nạp luôn dữ liệu & trạng thái lượt thử PIN của phôi thẻ vào chip JCIDE!
         if (this.mode === 'pcsc') {
             const scan = this.winSCard.listReaders();
             if (scan.readers.length > 0) {
                 const conn = this.winSCard.ensureConnectedToPreferredReader(scan.readers);
                 if (conn.connected) {
-                    const summary = target.simulator.toSummary(target.slotId, target.label, true);
-                    if (summary.isBlank) {
-                        await this.execute((0, apduBuilder_1.buildClearCard)(this.adminMasterKey));
-                        syncedToJcide = true;
+                    this.swappingSlot = true;
+                    try {
+                        if (summaryBeforeSwap.isBlank) {
+                            await this.execute((0, apduBuilder_1.buildClearCard)(this.adminMasterKey));
+                            syncedToJcide = true;
+                        }
+                        else {
+                            const pinAscii = target.simulator.getPinAsciiForSwap() || '123456';
+                            const raw128 = target.simulator.getRawCustomerData();
+                            await this.execute((0, apduBuilder_1.buildSetupPin)(pinAscii, this.adminMasterKey));
+                            await this.execute((0, apduBuilder_1.buildWriteData)(raw128));
+                            await this.execute((0, apduBuilder_1.buildLogoutPin)());
+                            // Khôi phục chính xác số lượt thử PIN còn lại (ví dụ 2/3, 1/3 hoặc 0/3 đã khóa SW 6983) trên OwnerPIN của JCIDE
+                            const wrongCount = Math.max(0, Math.min(3, 3 - savedTries));
+                            if (wrongCount > 0) {
+                                const wrongPin = pinAscii === '0000' ? '9999' : '0000';
+                                for (let i = 0; i < wrongCount; i++) {
+                                    await this.execute((0, apduBuilder_1.buildVerifyPin)(wrongPin), { silentLog: true });
+                                }
+                            }
+                            target.simulator.syncFromRealCardState({ pinTriesRemaining: savedTries });
+                            syncedToJcide = true;
+                        }
                     }
-                    else {
-                        const pinAscii = target.simulator.getPinAsciiForSwap() || '123456';
-                        const raw128 = target.simulator.getRawCustomerData();
-                        await this.execute((0, apduBuilder_1.buildSetupPin)(pinAscii, this.adminMasterKey));
-                        await this.execute((0, apduBuilder_1.buildWriteData)(raw128));
-                        await this.execute((0, apduBuilder_1.buildLogoutPin)());
-                        syncedToJcide = true;
+                    finally {
+                        this.swappingSlot = false;
                     }
                 }
             }
@@ -875,6 +903,18 @@ class PcscBridge {
                     const peekParsed = this.recordAndParse(peekCmd, peekRaw.response, peekRaw.readerName, 0.5, silentPoll);
                     if (peekParsed.status.ok) {
                         publicPeek = (0, cardCodec_1.decodePublicPeek)(peekParsed.data);
+                    }
+                }
+                if (!this.swappingSlot && cardStatus?.pinInitialized) {
+                    const activeSlot = this.getActiveMockSlot();
+                    if (activeSlot) {
+                        const activeSummary = activeSlot.simulator.toSummary(activeSlot.slotId, activeSlot.label, true);
+                        if (!activeSummary.isBlank &&
+                            (!publicPeek?.cardId || publicPeek.cardId === activeSummary.cardId)) {
+                            activeSlot.simulator.syncFromRealCardState({
+                                pinTriesRemaining: cardStatus.pinTriesRemaining,
+                            });
+                        }
                     }
                 }
                 return {

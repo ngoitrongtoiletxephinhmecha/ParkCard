@@ -56,6 +56,20 @@ class CardService {
                 });
             }
         }
+        else {
+            const active = pcscBridge_1.pcscBridge.getActiveSlotSummary();
+            if (active && !active.isBlank && active.pinTriesRemaining < 3) {
+                try {
+                    await pcscBridge_1.pcscBridge.insertSlot(active.slotId);
+                    if (active.cardId) {
+                        await this.registerCurrentCardPublicKey(active.cardId);
+                    }
+                }
+                catch {
+                    // Ignore if JCIDE reader is not open at server boot
+                }
+            }
+        }
     }
     async generateNextCardIdFromDb() {
         const year = new Date().getFullYear();
@@ -106,6 +120,36 @@ class CardService {
             ...snapshot,
             cardStatus,
         };
+    }
+    /**
+     * Đồng bộ số lượt thử PIN còn lại vào cả Khay Thẻ Ảo trên RAM và bảng CardMember trong SQLite
+     */
+    async persistPinTriesState(triesRemaining, explicitCardId) {
+        const bounded = Math.max(0, Math.min(3, Math.round(triesRemaining)));
+        pcscBridge_1.pcscBridge.syncActiveSlotState({ pinTriesRemaining: bounded });
+        let cardId = explicitCardId || pcscBridge_1.pcscBridge.getActiveSlotSummary()?.cardId || '';
+        if (!cardId) {
+            try {
+                const peek = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildReadData)(true), { silentLog: true });
+                if (peek.status.ok) {
+                    cardId = (0, cardCodec_1.decodePublicPeek)(peek.data).cardId;
+                }
+            }
+            catch {
+                // Ignore peek error
+            }
+        }
+        if (cardId) {
+            try {
+                await prisma_1.prisma.cardMember.updateMany({
+                    where: { cardId },
+                    data: { pinTriesRemaining: bounded },
+                });
+            }
+            catch {
+                // Ignore optional DB sync error
+            }
+        }
     }
     /**
      * Phát hành thẻ mới nguyên tử lên cả Thẻ thông minh (AES-128 + RSA-1024) và CSDL SQLite
@@ -211,6 +255,7 @@ class CardService {
                         keyFingerprint: fp,
                         keyWrapVersion: 1,
                         mockPinBackup: pin,
+                        pinTriesRemaining: 3,
                         txCounter: 1,
                         lastSyncedCrc: crcHex,
                         parkSubtitle: payload.design?.parkSubtitle || 'WONDERLAND RESORT & THEME PARK',
@@ -240,6 +285,7 @@ class CardService {
                         keyFingerprint: fp,
                         keyWrapVersion: 1,
                         mockPinBackup: pin,
+                        pinTriesRemaining: 3,
                         txCounter: 1,
                         lastSyncedCrc: crcHex,
                     },
@@ -287,11 +333,15 @@ class CardService {
         const res = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildVerifyPin)(cleanPin));
         const statusAfter = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildGetStatus)(), { silentLog: true });
         const cardStatus = statusAfter.status.ok ? (0, apduBuilder_1.parseCardStatusBytes)(statusAfter.data) : null;
+        const effectiveTries = res.status.ok
+            ? 3
+            : (res.status.triesRemaining ?? cardStatus?.pinTriesRemaining ?? 0);
+        await this.persistPinTriesState(effectiveTries);
         if (!res.status.ok) {
             throw new SmartCardError(res.status.message, 401, {
                 swHex: res.status.swHex,
-                triesRemaining: res.status.triesRemaining ?? cardStatus?.pinTriesRemaining,
-                isLocked: res.status.isLocked ?? cardStatus?.pinLocked,
+                triesRemaining: effectiveTries,
+                isLocked: res.status.isLocked ?? (cardStatus?.pinLocked || effectiveTries === 0),
             });
         }
         let cardData = null;
@@ -314,15 +364,21 @@ class CardService {
         }
         const res = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildChangePin)(cleanOld, cleanNew));
         if (!res.status.ok) {
+            const statusErr = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildGetStatus)(), { silentLog: true });
+            const parsedErr = statusErr.status.ok ? (0, apduBuilder_1.parseCardStatusBytes)(statusErr.data) : null;
+            const triesAfterErr = res.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
+            if (typeof triesAfterErr === 'number') {
+                await this.persistPinTriesState(triesAfterErr);
+            }
             throw new SmartCardError(res.status.message, 400, {
                 swHex: res.status.swHex,
-                triesRemaining: res.status.triesRemaining,
-                isLocked: res.status.isLocked,
+                triesRemaining: triesAfterErr,
+                isLocked: res.status.isLocked ?? parsedErr?.pinLocked,
             });
         }
         const statusAfter = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildGetStatus)(), { silentLog: true });
         pcscBridge_1.pcscBridge.syncActiveSlotState({ pin: cleanNew, pinTriesRemaining: 3 });
-        // Đồng bộ keyWrapVersion vào CSDL
+        // Đồng bộ keyWrapVersion & khôi phục 3 lượt thử vào CSDL
         try {
             const peek = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildReadData)(true), { silentLog: true });
             const cardId = peek.status.ok ? (0, cardCodec_1.decodePublicPeek)(peek.data).cardId : '';
@@ -332,6 +388,7 @@ class CardService {
                     data: {
                         keyWrapVersion: { increment: 1 },
                         mockPinBackup: cleanNew,
+                        pinTriesRemaining: 3,
                     },
                 });
             }
@@ -363,6 +420,7 @@ class CardService {
         }
         const statusAfter = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildGetStatus)(), { silentLog: true });
         pcscBridge_1.pcscBridge.syncActiveSlotState({ pin: cleanNewPin, pinTriesRemaining: 3 });
+        await this.persistPinTriesState(3);
         if (cleanNewPin) {
             try {
                 const peek = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildReadData)(true), { silentLog: true });
@@ -373,6 +431,7 @@ class CardService {
                         data: {
                             keyWrapVersion: { increment: 1 },
                             mockPinBackup: cleanNewPin,
+                            pinTriesRemaining: 3,
                         },
                     });
                 }
@@ -406,12 +465,17 @@ class CardService {
         if (pinIfNeeded) {
             const verifyRes = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildVerifyPin)(pinIfNeeded.trim()));
             if (!verifyRes.status.ok) {
+                const stErr = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildGetStatus)(), { silentLog: true });
+                const parsedSt = stErr.status.ok ? (0, apduBuilder_1.parseCardStatusBytes)(stErr.data) : null;
+                const effectiveTries = verifyRes.status.triesRemaining ?? parsedSt?.pinTriesRemaining ?? 0;
+                await this.persistPinTriesState(effectiveTries);
                 throw new SmartCardError(verifyRes.status.message, 401, {
                     swHex: verifyRes.status.swHex,
-                    triesRemaining: verifyRes.status.triesRemaining,
-                    isLocked: verifyRes.status.isLocked,
+                    triesRemaining: effectiveTries,
+                    isLocked: verifyRes.status.isLocked ?? (parsedSt?.pinLocked || effectiveTries === 0),
                 });
             }
+            await this.persistPinTriesState(3);
         }
         const readRes = await pcscBridge_1.pcscBridge.execute((0, apduBuilder_1.buildReadData)(false));
         if (!readRes.status.ok) {

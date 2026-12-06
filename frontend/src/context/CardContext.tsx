@@ -56,6 +56,16 @@ const DEFAULT_DESIGN: CardDesignConfig = {
   showContactless: true,
   showQrBack: true,
   holoFinish: true,
+  showAvatar: true,
+  avatarDataUrl: null,
+  imageLayout: {
+    mode: 'badge',
+    posX: 84,
+    posY: 50,
+    size: 'md',
+    shape: 'rounded',
+    overlayDim: 38,
+  },
 };
 
 const CardContext = createContext<CardContextValue | undefined>(undefined);

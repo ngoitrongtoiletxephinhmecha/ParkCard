@@ -5,11 +5,12 @@ interface FieldProps extends React.InputHTMLAttributes<HTMLInputElement> {
   hint?: React.ReactNode;
   error?: string;
   aside?: React.ReactNode;
+  leftIcon?: React.ReactNode;
+  rightSlot?: React.ReactNode;
 }
 
-/** Label luôn hiển thị phía trên; hint/error nối bằng aria-describedby. */
 export const Field = React.forwardRef<HTMLInputElement, FieldProps>(
-  ({ label, hint, error, aside, id, className = '', ...rest }, ref) => {
+  ({ label, hint, error, aside, leftIcon, rightSlot, id, className = '', ...rest }, ref) => {
     const auto = useId();
     const fieldId = id ?? auto;
     const descId = hint || error ? `${fieldId}-desc` : undefined;
@@ -21,16 +22,31 @@ export const Field = React.forwardRef<HTMLInputElement, FieldProps>(
           </label>
           {aside}
         </div>
-        <input
-          ref={ref}
-          id={fieldId}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={descId}
-          className={`field-input ${error ? 'border-red-600' : ''} ${className}`}
-          {...rest}
-        />
+        <div className="relative">
+          {leftIcon && (
+            <span
+              className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
+              aria-hidden="true"
+            >
+              {leftIcon}
+            </span>
+          )}
+          <input
+            ref={ref}
+            id={fieldId}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={descId}
+            className={`field-input ${leftIcon ? 'pl-10' : ''} ${rightSlot ? 'pr-10' : ''} ${
+              error ? 'border-rose-500 bg-rose-50/30 focus:border-rose-600 focus:ring-rose-500/15' : ''
+            } ${className}`}
+            {...rest}
+          />
+          {rightSlot && (
+            <span className="absolute inset-y-0 right-2.5 flex items-center">{rightSlot}</span>
+          )}
+        </div>
         {(error || hint) && (
-          <p id={descId} className={`mt-2 text-xs ${error ? 'text-red-700' : 'text-stone-500'}`}>
+          <p id={descId} className={`mt-1.5 text-xs ${error ? 'text-rose-600 font-medium' : 'text-slate-500'}`}>
             {error || hint}
           </p>
         )}

@@ -7,6 +7,7 @@ import {
   SmartCardFrontFace,
   SmartCardVisual,
 } from './SmartCardVisual';
+import { CardPhotoUploader } from './CardPhotoUploader';
 import { CustomerCardData } from '../../types/parksmart';
 import { api } from '../../services/api';
 import { useCardContext } from '../../context/CardContext';
@@ -17,8 +18,10 @@ interface CardDesignerProps {
 }
 
 const choice = (selected: boolean) =>
-  `rounded-lg border text-left transition-colors ${
-    selected ? 'border-ink ring-1 ring-ink bg-white' : 'border-stone-300 bg-white hover:border-stone-400'
+  `rounded-xl border text-left transition-all ${
+    selected
+      ? 'border-indigo-600 ring-2 ring-indigo-600/20 bg-indigo-50/30 shadow-xs'
+      : 'border-slate-200 bg-white hover:border-indigo-300'
   }`;
 
 export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
@@ -86,6 +89,19 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
             design={draftDesign}
             flipped={flipped}
             onFlipChange={setFlipped}
+            onImagePositionDrag={(posX, posY) =>
+              setDraftDesign((d) => ({
+                ...d,
+                imageLayout: {
+                  mode: d.imageLayout?.mode || 'badge',
+                  size: d.imageLayout?.size || 'md',
+                  shape: d.imageLayout?.shape || 'rounded',
+                  overlayDim: d.imageLayout?.overlayDim ?? 38,
+                  posX,
+                  posY,
+                },
+              }))
+            }
           />
 
           <div className="mt-6 flex flex-wrap gap-3">
@@ -141,6 +157,16 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
           }
         >
           <div className="space-y-8">
+            <CardPhotoUploader
+              label="Hình ảnh trên mặt thẻ (vị trí tự chọn hoặc bao trùm cả thẻ)"
+              value={draftDesign.avatarDataUrl}
+              onChange={(avatarDataUrl) =>
+                setDraftDesign((d) => ({ ...d, avatarDataUrl, showAvatar: true }))
+              }
+              layout={draftDesign.imageLayout}
+              onLayoutChange={(imageLayout) => setDraftDesign((d) => ({ ...d, imageLayout }))}
+            />
+
             <fieldset>
               <legend className="field-label">Màu phôi</legend>
               <p className="-mt-1 mb-3 text-xs text-stone-500">Lưu tại byte 84 trên EEPROM.</p>
@@ -179,8 +205,10 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
                     type="button"
                     aria-pressed={draftDesign.patternStyle === val}
                     onClick={() => setDraftDesign((d) => ({ ...d, patternStyle: val }))}
-                    className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
-                      draftDesign.patternStyle === val ? 'bg-ink text-white' : 'text-stone-600 hover:text-ink'
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold transition-all ${
+                      draftDesign.patternStyle === val
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-ink'
                     }`}
                   >
                     {label}
@@ -211,6 +239,7 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
                 {(
                   [
+                    ['showAvatar', 'Ảnh chân dung chủ thẻ'],
                     ['showChip', 'Chip tiếp xúc ISO 7816'],
                     ['showContactless', 'Biểu tượng không tiếp xúc'],
                     ['showQrBack', 'Mã QR mặt sau'],
@@ -220,9 +249,9 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
                   <label key={field} className="flex items-center gap-3 text-sm text-ink cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={draftDesign[field]}
+                      checked={draftDesign[field] !== false}
                       onChange={(e) => setDraftDesign((d) => ({ ...d, [field]: e.target.checked }))}
-                      className="w-4 h-4 accent-[#2563EB]"
+                      className="w-4 h-4 accent-indigo-600 rounded"
                     />
                     {label}
                   </label>

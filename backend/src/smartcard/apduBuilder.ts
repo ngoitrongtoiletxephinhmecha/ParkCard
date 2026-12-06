@@ -340,6 +340,14 @@ export function decodeStatusWord(sw1: number, sw2: number): DecodedStatusWord {
         codeName: 'SW_WRONG_DATA',
         message: 'Dữ liệu đầu vào sai định dạng (Mã PIN chỉ chấp nhận chữ số 0-9, dài 4-8 ký tự) (6A80).',
       };
+    case 0x6a89:
+      return {
+        sw,
+        swHex,
+        ok: false,
+        codeName: 'SW_PIN_REUSED',
+        message: 'Mã PIN mới không được trùng với mã PIN hiện tại hoặc 2 lần đổi PIN trước đó (6A89).',
+      };
     case 0x6a82:
       return {
         sw,

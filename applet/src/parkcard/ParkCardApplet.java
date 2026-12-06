@@ -72,6 +72,7 @@ public class ParkCardApplet extends Applet {
 
     private static final short AES_BLOCK_LEN     = (short) 16;
     private static final short SALT_LEN          = (short) 8;
+    private static final short PIN_HASH_LEN      = (short) 20;
     public static final short DATA_BLOCK_SIZE    = (short) 128;
     public static final short PUBLIC_PEEK_SIZE   = (short) 20;
     private static final short RSA_SIG_LEN       = (short) 128; // RSA-1024 = 128 bytes
@@ -79,6 +80,7 @@ public class ParkCardApplet extends Applet {
     private static final short TEMP_BUFFER_SIZE  = (short) 160;
 
     private static final short SW_PIN_TRIES_MASK = (short) 0x63C0;
+    private static final short SW_PIN_REUSED     = (short) 0x6A89;
 
     // ======================== LUU TRU BEN VUNG TREN EEPROM ========================
     private final OwnerPIN pin;
@@ -93,6 +95,9 @@ public class ParkCardApplet extends Applet {
     private final byte[] aesIv;             // 16 bytes Vector khoi tao cho AES-128-CBC
     private final byte[] wrappedDekByPin;   // 16 bytes Master Key DEK da boc bang KEK(PIN)
     private final byte[] wrappedDekByAdmin; // 16 bytes Master Key DEK da boc du phong bang KEK(Admin)
+    private final byte[] prevPinHash1;      // 20 bytes SHA-1 bam cua ma PIN lien truoc (#1)
+    private final byte[] prevPinHash2;      // 20 bytes SHA-1 bam cua ma PIN cach 2 lan (#2)
+    private byte prevPinCount;
     private short keyWrapVersion;
 
     // Doi tuong Mat ma hoc khoi tao 1 lan duy nhat trong Constructor
@@ -127,6 +132,8 @@ public class ParkCardApplet extends Applet {
         aesIv = new byte[AES_BLOCK_LEN];
         wrappedDekByPin = new byte[AES_BLOCK_LEN];
         wrappedDekByAdmin = new byte[AES_BLOCK_LEN];
+        prevPinHash1 = new byte[PIN_HASH_LEN];
+        prevPinHash2 = new byte[PIN_HASH_LEN];
 
         // Cap phat cac bo dem RAM an toan (tu dong xoa sach ve 0 khi huy chon the / rut the)
         tempBuffer = JCSystem.makeTransientByteArray(TEMP_BUFFER_SIZE, JCSystem.CLEAR_ON_DESELECT);
@@ -154,6 +161,7 @@ public class ParkCardApplet extends Applet {
         pinInitialized = (byte) 0x00;
         dataInitialized = (byte) 0x00;
         rsaInitialized = (byte) 0x00;
+        prevPinCount = (byte) 0x00;
         keyWrapVersion = (short) 0;
 
         register();
@@ -307,6 +315,9 @@ public class ParkCardApplet extends Applet {
         }
 
         JCSystem.beginTransaction();
+        Util.arrayFillNonAtomic(prevPinHash1, (short) 0, PIN_HASH_LEN, (byte) 0x00);
+        Util.arrayFillNonAtomic(prevPinHash2, (short) 0, PIN_HASH_LEN, (byte) 0x00);
+        prevPinCount = (byte) 0x00;
         pin.update(tempBuffer, pinOffset, (byte) pinLen);
         pinInitialized = (byte) 0x01;
         dataInitialized = (byte) 0x00;
@@ -385,17 +396,44 @@ public class ParkCardApplet extends Applet {
             ISOException.throwIt((short) (SW_PIN_TRIES_MASK | remaining));
         }
 
+        // Kiem tra newPin khong duoc trung voi oldPin hien tai va 2 lan doi PIN truoc do
+        if (newLen == oldLen &&
+            Util.arrayCompare(tempBuffer, (short) 1, tempBuffer, newPinOffset, newLen) == (byte) 0) {
+            ISOException.throwIt(SW_PIN_REUSED);
+        }
+        hashPinWithSalt(tempBuffer, newPinOffset, newLen, cryptoScratch, (short) 0);
+        if (prevPinCount >= (byte) 1 &&
+            Util.arrayCompare(cryptoScratch, (short) 0, prevPinHash1, (short) 0, PIN_HASH_LEN) == (byte) 0) {
+            Util.arrayFillNonAtomic(cryptoScratch, (short) 0, PIN_HASH_LEN, (byte) 0x00);
+            ISOException.throwIt(SW_PIN_REUSED);
+        }
+        if (prevPinCount >= (byte) 2 &&
+            Util.arrayCompare(cryptoScratch, (short) 0, prevPinHash2, (short) 0, PIN_HASH_LEN) == (byte) 0) {
+            Util.arrayFillNonAtomic(cryptoScratch, (short) 0, PIN_HASH_LEN, (byte) 0x00);
+            ISOException.throwIt(SW_PIN_REUSED);
+        }
+
         // 1. Giai boc DEK bang oldPin ra sessionDek
         unwrapDekWithSecret(tempBuffer, (short) 1, oldLen, wrappedDekByPin, sessionDek);
         // 2. Boc lai DEK bang newPin vao cryptoScratch[32..47] truoc khi ghi nguyen tu vao EEPROM
         wrapDekWithSecret(tempBuffer, newPinOffset, newLen, sessionDek, (short) 0, cryptoScratch, (short) 32);
+        // 3. Bam oldPin de day vao lich su 2 ma PIN gan nhat
+        hashPinWithSalt(tempBuffer, (short) 1, oldLen, cryptoScratch, (short) 0);
 
         JCSystem.beginTransaction();
+        if (prevPinCount >= (byte) 1) {
+            Util.arrayCopy(prevPinHash1, (short) 0, prevPinHash2, (short) 0, PIN_HASH_LEN);
+            prevPinCount = (byte) 2;
+        } else {
+            prevPinCount = (byte) 1;
+        }
+        Util.arrayCopy(cryptoScratch, (short) 0, prevPinHash1, (short) 0, PIN_HASH_LEN);
         Util.arrayCopy(cryptoScratch, (short) 32, wrappedDekByPin, (short) 0, AES_BLOCK_LEN);
         pin.update(tempBuffer, newPinOffset, (byte) newLen);
         keyWrapVersion++;
         JCSystem.commitTransaction();
 
+        Util.arrayFillNonAtomic(cryptoScratch, (short) 0, (short) 48, (byte) 0x00);
         pin.check(tempBuffer, newPinOffset, (byte) newLen);
         sessionDekLoaded[0] = true;
     }
@@ -552,9 +590,12 @@ public class ParkCardApplet extends Applet {
         Util.arrayFillNonAtomic(aesIv, (short) 0, AES_BLOCK_LEN, (byte) 0x00);
         Util.arrayFillNonAtomic(wrappedDekByPin, (short) 0, AES_BLOCK_LEN, (byte) 0x00);
         Util.arrayFillNonAtomic(wrappedDekByAdmin, (short) 0, AES_BLOCK_LEN, (byte) 0x00);
+        Util.arrayFillNonAtomic(prevPinHash1, (short) 0, PIN_HASH_LEN, (byte) 0x00);
+        Util.arrayFillNonAtomic(prevPinHash2, (short) 0, PIN_HASH_LEN, (byte) 0x00);
         pinInitialized = (byte) 0x00;
         dataInitialized = (byte) 0x00;
         rsaInitialized = (byte) 0x00;
+        prevPinCount = (byte) 0x00;
         keyWrapVersion = (short) 0;
         pin.resetAndUnblock();
         JCSystem.commitTransaction();
@@ -652,6 +693,18 @@ public class ParkCardApplet extends Applet {
         sha1.reset();
         sha1.update(cardSalt, (short) 0, SALT_LEN);
         sha1.doFinal(secretBuf, secretOff, secretLen, cryptoScratch, (short) 0);
+    }
+
+    private void hashPinWithSalt(
+        byte[] pinBuf,
+        short pinOff,
+        short pinLen,
+        byte[] outBuf,
+        short outOff
+    ) {
+        sha1.reset();
+        sha1.update(cardSalt, (short) 0, SALT_LEN);
+        sha1.doFinal(pinBuf, pinOff, pinLen, outBuf, outOff);
     }
 
     private void wrapDekWithSecret(

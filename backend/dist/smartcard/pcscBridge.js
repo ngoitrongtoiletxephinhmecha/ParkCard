@@ -10,6 +10,7 @@ exports.pcscBridge = exports.PcscBridge = void 0;
 const apduBuilder_1 = require("./apduBuilder");
 const cardCodec_1 = require("./cardCodec");
 const mockCardSimulator_1 = require("./mockCardSimulator");
+const cardValidator_1 = require("../utils/cardValidator");
 // Hằng số chuẩn Microsoft WinSCard API (winscard.h)
 const SCARD_S_SUCCESS = 0x00000000;
 const SCARD_SCOPE_SYSTEM = 0x00000002;
@@ -397,6 +398,12 @@ class PcscBridge {
             return null;
         return slot.simulator.toSummary(slot.slotId, slot.label, true);
     }
+    getActiveSlotPinHistory() {
+        const slot = this.getActiveMockSlot();
+        if (!slot)
+            return [];
+        return slot.simulator.getPinHistoryHashes();
+    }
     /**
      * Trả về danh sách tất cả các thẻ trong Khay Thẻ Ảo
      */
@@ -462,6 +469,9 @@ class PcscBridge {
                     pinTriesRemaining: Math.max(0, Math.min(3, m.pinTriesRemaining)),
                 });
             }
+            if (m.pinHistoryJson) {
+                sim.setPinHistoryHashes((0, cardValidator_1.parsePinHistoryHashes)(m.pinHistoryJson));
+            }
             rebuilt.push({
                 slotId: m.slotId,
                 label: `Thẻ ${m.cardId}`,
@@ -502,16 +512,20 @@ class PcscBridge {
      * Đồng bộ trạng thái thẻ thật JCIDE ngược vào slot đang active trong Khay Thẻ
      */
     syncActiveSlotState(opts) {
-        if (this.mode !== 'pcsc')
-            return;
         let slot = this.getActiveMockSlot();
         if (!slot && this.cardDeck.length > 0) {
             this.activeSlotId = this.cardDeck[0].slotId;
             slot = this.cardDeck[0];
         }
-        if (slot) {
-            slot.simulator.syncFromRealCardState(opts);
+        if (!slot)
+            return;
+        if (this.mode !== 'pcsc') {
+            if (opts.pinHistoryHashes !== undefined) {
+                slot.simulator.setPinHistoryHashes(opts.pinHistoryHashes);
+            }
+            return;
         }
+        slot.simulator.syncFromRealCardState(opts);
     }
     /**
      * Thêm 1 phôi thẻ trắng mới tinh vào Khay Thẻ và tùy chọn đút ngay vào đầu đọc!

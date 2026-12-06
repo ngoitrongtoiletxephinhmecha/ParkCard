@@ -2,33 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ===== ParkSmart Neutral — tokens (taste-skill) ===== */
 :root {
-  --ink: #1c1917;
-  --muted: #78716c;
-  --g-main: #fafaf9;
-  --g-alt: #f5f5f4;
-  --line: rgba(28, 25, 23, 0.12);
-  --action: #2563eb;
-  --action-hover: #2459cd;
-  --m-in: 150ms;
-  --m-out: 120ms;
-  --m-press: 90ms;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ink: #0f172a;
+  --muted: #64748b;
+  --g-main: #f1f5f9;
+  --g-alt: #e2e8f0;
+  --line: rgba(15, 23, 42, 0.09);
+  --action: #4f46e5;
+  --action-hover: #4338ca;
   color-scheme: light;
 }
 
 @layer base {
   body {
     @apply bg-ground text-ink font-sans antialiased;
+    background-image:
+      radial-gradient(at 0% 0%, rgba(79, 70, 229, 0.05) 0px, transparent 45%),
+      radial-gradient(at 100% 0%, rgba(14, 165, 233, 0.06) 0px, transparent 45%);
+    background-attachment: fixed;
     font-feature-settings: 'tnum' 0;
   }
   h1,
   h2,
   h3,
   h4 {
-    @apply font-medium text-ink;
-    letter-spacing: -0.015em;
+    @apply font-semibold text-ink;
+    letter-spacing: -0.02em;
   }
   button:not(:disabled),
   [role='button'],
@@ -37,7 +36,6 @@
   select {
     cursor: pointer;
   }
-  /* Focus: vòng 2px màu action, cách 2px, không animate */
   :focus-visible {
     outline: 2px solid var(--action);
     outline-offset: 2px;
@@ -48,52 +46,42 @@
     outline-offset: 0;
   }
   ::selection {
-    background: rgba(37, 99, 235, 0.16);
+    background: rgba(79, 70, 229, 0.16);
   }
-  /* Số liệu luôn thẳng cột */
   .tabular {
     font-variant-numeric: tabular-nums;
   }
 }
 
 @layer components {
-  /* Một kiểu panel duy nhất: nền trắng, viền 1px, bo 12, không bóng */
   .panel {
-    @apply bg-white border border-line rounded-xl;
+    @apply bg-white border border-slate-200/90 rounded-2xl;
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 8px 24px -8px rgba(15, 23, 42, 0.06);
   }
-  /* Một kiểu input duy nhất */
   .field-input {
-    @apply w-full h-10 px-3 rounded-lg bg-white border border-stone-300 text-sm text-ink
-      placeholder:text-stone-400 transition-colors
-      hover:border-stone-400 focus:outline-none focus:border-action focus:ring-2 focus:ring-action/20
-      disabled:bg-ground-alt disabled:text-stone-500;
+    @apply w-full h-11 px-3.5 rounded-xl bg-slate-50/70 border border-slate-200 text-sm text-ink
+      placeholder:text-slate-400 transition-all duration-150
+      hover:border-slate-300 hover:bg-white
+      focus:outline-none focus:bg-white focus:border-action focus:ring-4 focus:ring-action/15
+      disabled:bg-slate-100 disabled:text-slate-500;
   }
   .field-label {
-    @apply block text-xs font-medium text-stone-700 mb-2;
+    @apply block text-xs font-semibold text-slate-700 mb-1.5;
   }
   .link {
-    @apply text-action font-medium underline-offset-4 hover:underline;
+    @apply text-action font-semibold underline-offset-4 hover:underline;
   }
-  /* Segmented control (PC/SC–Mock, nguồn thẻ...). Nút con tự cao bằng khung trừ padding */
   .segmented {
-    @apply inline-flex h-10 p-1 gap-1 rounded-lg border border-stone-300 bg-white;
+    @apply inline-flex h-10 p-1 gap-1 rounded-xl border border-slate-200/90 bg-slate-100/90;
   }
   .segmented > button {
     @apply h-full;
   }
   .skip-link {
     @apply sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2
-      focus:rounded-lg focus:bg-white focus:border focus:border-line focus:text-sm focus:text-ink;
-  }
-  /* Màn hình cảm ứng: control tối thiểu 44px */
-  @media (pointer: coarse) {
-    .field-input {
-      @apply h-11;
-    }
-    .segmented {
-      /* 54 = 44 nút + 8 padding + 2 viền */
-      height: 54px;
-    }
+      focus:rounded-xl focus:bg-white focus:border focus:border-slate-200 focus:shadow-lg focus:text-sm focus:text-ink;
   }
 }
 
@@ -114,20 +102,20 @@
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(28, 25, 23, 0.18);
+  background: rgba(15, 23, 42, 0.18);
   border-radius: 9999px;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(28, 25, 23, 0.3);
+  background: rgba(15, 23, 42, 0.32);
   background-clip: padding-box;
 }
 

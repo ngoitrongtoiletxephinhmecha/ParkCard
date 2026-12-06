@@ -1,34 +1,30 @@
 /** @type {import('tailwindcss').Config} */
-// Design system v2 "ParkSmart Neutral" — theo taste-skill (design-taste-frontend):
-// UI 90–95% trung tính (stone, mực ấm), đúng một màu nhấn (blue), viền 1px thay bóng,
-// Manrope + JetBrains Mono, không chữ < 13px. Xem design-system/parksmart/MASTER.md
+// ParkSmart v3 — Modern Resort Fintech & SmartPOS Design System
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   theme: {
-    // Thang chữ của skill: label 13 · small 14 · body 16 · card 18 · h2 22 · h1 28
     fontSize: {
-      xs: ['13px', { lineHeight: '18px' }],
+      xs: ['12.5px', { lineHeight: '18px' }],
       sm: ['14px', { lineHeight: '20px' }],
-      base: ['16px', { lineHeight: '24px' }],
+      base: ['15.5px', { lineHeight: '24px' }],
       lg: ['18px', { lineHeight: '26px' }],
-      xl: ['22px', { lineHeight: '28px', letterSpacing: '-0.01em' }],
-      '2xl': ['28px', { lineHeight: '34px', letterSpacing: '-0.02em' }],
-      '3xl': ['34px', { lineHeight: '40px', letterSpacing: '-0.03em' }],
+      xl: ['21px', { lineHeight: '28px', letterSpacing: '-0.015em' }],
+      '2xl': ['26px', { lineHeight: '32px', letterSpacing: '-0.02em' }],
+      '3xl': ['32px', { lineHeight: '38px', letterSpacing: '-0.025em' }],
     },
     extend: {
       colors: {
-        ink: '#1C1917',
-        ground: { DEFAULT: '#FAFAF9', alt: '#F5F5F4' },
-        line: 'rgba(28, 25, 23, 0.12)',
-        action: { DEFAULT: '#2563EB', hover: '#2459CD', soft: '#EFF4FE' },
+        ink: '#0F172A',
+        ground: { DEFAULT: '#F1F5F9', alt: '#E2E8F0' },
+        line: 'rgba(15, 23, 42, 0.09)',
+        action: { DEFAULT: '#4F46E5', hover: '#4338CA', soft: '#EEF2FF' },
       },
       fontFamily: {
         sans: ['Manrope', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'ui-monospace', 'Consolas', 'monospace'],
       },
       borderRadius: {
-        // soft: control 8 · panel 12
-        DEFAULT: '8px',
+        DEFAULT: '10px',
       },
       transitionTimingFunction: {
         DEFAULT: 'cubic-bezier(.2,.8,.2,1)',

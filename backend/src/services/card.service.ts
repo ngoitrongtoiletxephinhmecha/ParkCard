@@ -52,7 +52,15 @@ import {
   verifyCardChallengeSignature,
 } from '../smartcard/rsaVerifier';
 import { pcscBridge } from '../smartcard/pcscBridge';
-import { CardDesignConfig } from './mockStore.service';
+import { CardDesignConfig, CardImageLayout } from './mockStore.service';
+import {
+  hashPinForHistory,
+  normalizeFullName,
+  parsePinHistoryHashes,
+  pushPreviousPinHash,
+  validateCardProfileInput,
+  validatePinFormat,
+} from '../utils/cardValidator';
 
 export class SmartCardError extends Error {
   public statusCode: number;
@@ -170,6 +178,35 @@ export class CardService {
     }
   }
 
+  private parseImageLayout(rawJson?: string | null): CardImageLayout {
+    const fallback: CardImageLayout = {
+      mode: 'badge',
+      posX: 84,
+      posY: 50,
+      size: 'md',
+      shape: 'rounded',
+      overlayDim: 38,
+    };
+    if (!rawJson) return fallback;
+    try {
+      const p = JSON.parse(rawJson);
+      if (!p || typeof p !== 'object') return fallback;
+      return {
+        mode: p.mode === 'full' ? 'full' : 'badge',
+        posX: typeof p.posX === 'number' ? Math.max(8, Math.min(92, Math.round(p.posX))) : 84,
+        posY: typeof p.posY === 'number' ? Math.max(12, Math.min(88, Math.round(p.posY))) : 50,
+        size: p.size === 'sm' || p.size === 'lg' ? p.size : 'md',
+        shape: p.shape === 'circle' ? 'circle' : 'rounded',
+        overlayDim:
+          typeof p.overlayDim === 'number'
+            ? Math.max(10, Math.min(80, Math.round(p.overlayDim)))
+            : 38,
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
   private mapDesignFromMember(
     cardId: string,
     themeId: number,
@@ -181,6 +218,9 @@ export class CardService {
       showContactless: boolean;
       showQrBack: boolean;
       holoFinish: boolean;
+      showAvatar?: boolean;
+      avatarDataUrl?: string | null;
+      avatarLayoutJson?: string | null;
     } | null
   ): CardDesignConfig {
     return {
@@ -197,6 +237,9 @@ export class CardService {
       showContactless: dbMember?.showContactless ?? true,
       showQrBack: dbMember?.showQrBack ?? true,
       holoFinish: dbMember?.holoFinish ?? true,
+      showAvatar: dbMember?.showAvatar ?? true,
+      avatarDataUrl: dbMember?.avatarDataUrl ?? null,
+      imageLayout: this.parseImageLayout(dbMember?.avatarLayoutJson),
     };
   }
 
@@ -270,8 +313,26 @@ export class CardService {
     }
 
     const pin = (payload.pin || '').trim();
-    if (!/^\d{4,8}$/.test(pin)) {
-      throw new SmartCardError('Mã PIN phải gồm từ 4 đến 8 chữ số (0-9).', 400);
+    const pinErr = validatePinFormat(pin, 'Mã PIN khởi tạo');
+    if (pinErr) {
+      throw new SmartCardError(pinErr, 400);
+    }
+
+    const profileErr = validateCardProfileInput(
+      {
+        cardId: payload.cardId,
+        fullName: payload.fullName,
+        birthDate: payload.birthDate,
+        phone: payload.phone,
+        identityNumber: payload.identityNumber,
+        expiryDate: payload.expiryDate || '2027-12-31',
+        initialBalance: payload.initialBalance ?? 0,
+        isNewIssue: true,
+      },
+      { requireAllFields: true }
+    );
+    if (profileErr) {
+      throw new SmartCardError(profileErr, 400);
     }
 
     const alreadyHasPin = Boolean(statusSnap.cardStatus?.pinInitialized);
@@ -284,9 +345,29 @@ export class CardService {
       );
     }
 
+    const activeSlotId = statusSnap.activeSlotId || null;
     const cardId = (payload.cardId || '').trim() || (await this.generateNextCardIdFromDb());
+    const cleanCccd = (payload.identityNumber || '').trim();
+
+    if (cleanCccd) {
+      const dupCccd = await prisma.cardMember.findFirst({
+        where: {
+          identityNumber: cleanCccd,
+          status: { not: 0 },
+          cardId: { not: cardId },
+          ...(activeSlotId ? { OR: [{ slotId: null }, { slotId: { not: activeSlotId } }] } : {}),
+        },
+      });
+      if (dupCccd) {
+        throw new SmartCardError(
+          `Số căn cước công dân ${cleanCccd} đã được đăng ký cho thẻ ${dupCccd.cardId} (${dupCccd.fullName}).`,
+          409
+        );
+      }
+    }
+
     const tier = ([1, 2, 3, 4].includes(Number(payload.tier)) ? Number(payload.tier) : 1) as CardTierCode;
-    const initialBalance = Math.max(0, Number(payload.initialBalance || 0));
+    const initialBalance = Math.max(0, Math.round(Number(payload.initialBalance || 0)));
     const bonusPoints = Math.floor(initialBalance / 10000);
 
     // Pha 1: Cài PIN + Sinh khóa AES/RSA & Ghi 128-byte mã hóa xuống Thẻ
@@ -301,18 +382,18 @@ export class CardService {
 
     const customerProfile: CustomerCardData = {
       cardId,
-      fullName: payload.fullName.trim(),
-      birthDate: payload.birthDate || '2003-01-01',
-      phone: (payload.phone || '').trim(),
+      fullName: normalizeFullName(payload.fullName),
+      birthDate: payload.birthDate.trim(),
+      phone: payload.phone.trim(),
       balance: initialBalance,
       points: bonusPoints,
-      expiryDate: payload.expiryDate || '2027-12-31',
+      expiryDate: (payload.expiryDate || '2027-12-31').trim(),
       tier,
       status: 1,
       themeId: payload.themeId || tier,
       gender: ([0, 1, 2].includes(Number(payload.gender)) ? Number(payload.gender) : 0) as GenderCode,
       gamesPlayed: 0,
-      identityNumber: (payload.identityNumber || '').trim(),
+      identityNumber: cleanCccd,
       keyVersion: 1,
       txCounter: 1,
     };
@@ -331,6 +412,7 @@ export class CardService {
       pin,
       raw128,
       pinTriesRemaining: 3,
+      pinHistoryHashes: [],
     });
 
     // Đọc khóa công khai RSA-1024 từ chip thẻ
@@ -345,8 +427,6 @@ export class CardService {
     } catch {
       // Dự phòng tương thích ngược
     }
-
-    const activeSlotId = statusSnap.activeSlotId || null;
 
     // Pha 2: Lưu nguyên tử vào SQLite qua Prisma Transaction
     try {
@@ -382,6 +462,7 @@ export class CardService {
             keyWrapVersion: 1,
             mockPinBackup: pin,
             pinTriesRemaining: 3,
+            pinHistoryJson: '[]',
             txCounter: 1,
             lastSyncedCrc: crcHex,
             parkSubtitle: payload.design?.parkSubtitle || 'WONDERLAND RESORT & THEME PARK',
@@ -391,6 +472,11 @@ export class CardService {
             showContactless: payload.design?.showContactless ?? true,
             showQrBack: payload.design?.showQrBack ?? true,
             holoFinish: payload.design?.holoFinish ?? true,
+            showAvatar: payload.design?.showAvatar ?? true,
+            avatarDataUrl: payload.design?.avatarDataUrl ?? null,
+            avatarLayoutJson: payload.design?.imageLayout
+              ? JSON.stringify(payload.design.imageLayout)
+              : '{}',
           },
           update: {
             slotId: activeSlotId,
@@ -412,8 +498,18 @@ export class CardService {
             keyWrapVersion: 1,
             mockPinBackup: pin,
             pinTriesRemaining: 3,
+            pinHistoryJson: '[]',
             txCounter: 1,
             lastSyncedCrc: crcHex,
+            ...(payload.design?.avatarDataUrl !== undefined
+              ? { avatarDataUrl: payload.design.avatarDataUrl }
+              : {}),
+            ...(payload.design?.showAvatar !== undefined
+              ? { showAvatar: payload.design.showAvatar }
+              : {}),
+            ...(payload.design?.imageLayout !== undefined
+              ? { avatarLayoutJson: JSON.stringify(payload.design.imageLayout) }
+              : {}),
           },
         });
 
@@ -497,8 +593,62 @@ export class CardService {
   public async changePin(oldPin: string, newPin: string) {
     const cleanOld = (oldPin || '').trim();
     const cleanNew = (newPin || '').trim();
-    if (!/^\d{4,8}$/.test(cleanOld) || !/^\d{4,8}$/.test(cleanNew)) {
-      throw new SmartCardError('Mã PIN cũ và mã PIN mới đều phải gồm 4 đến 8 chữ số (0-9).', 400);
+
+    const oldErr = validatePinFormat(cleanOld, 'Mã PIN hiện tại');
+    if (oldErr) throw new SmartCardError(oldErr, 400);
+    const newErr = validatePinFormat(cleanNew, 'Mã PIN mới');
+    if (newErr) throw new SmartCardError(newErr, 400);
+
+    if (cleanNew === cleanOld) {
+      throw new SmartCardError(
+        'Mã PIN mới không được trùng với mã PIN hiện tại.',
+        400,
+        { swHex: '6A89' }
+      );
+    }
+
+    // Tra cứu lịch sử 2 lần mã PIN gần nhất của thẻ đang cắm (kết hợp RAM Slot & SQLite)
+    let cardId = pcscBridge.getActiveSlotSummary()?.cardId || '';
+    if (!cardId) {
+      try {
+        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
+        if (peek.status.ok) {
+          cardId = decodePublicPeek(peek.data).cardId;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    const dbMember = cardId
+      ? await prisma.cardMember.findUnique({ where: { cardId } })
+      : null;
+    const slotHistory = pcscBridge.getActiveSlotPinHistory();
+    const dbHistory = parsePinHistoryHashes(dbMember?.pinHistoryJson);
+    const prevHashes = slotHistory.length >= dbHistory.length ? slotHistory : dbHistory;
+
+    if (prevHashes.includes(hashPinForHistory(cleanNew))) {
+      // Xác thực oldPin trước để nếu nhập sai oldPin vẫn trừ lượt thử đúng quy chuẩn bảo mật
+      const verifyOld = await pcscBridge.execute(buildVerifyPin(cleanOld));
+      if (!verifyOld.status.ok) {
+        const stErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
+        const parsedErr = stErr.status.ok ? parseCardStatusBytes(stErr.data) : null;
+        const triesAfterErr = verifyOld.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
+        if (typeof triesAfterErr === 'number') {
+          await this.persistPinTriesState(triesAfterErr, cardId || undefined);
+        }
+        throw new SmartCardError(verifyOld.status.message, 400, {
+          swHex: verifyOld.status.swHex,
+          triesRemaining: triesAfterErr,
+          isLocked: verifyOld.status.isLocked ?? parsedErr?.pinLocked,
+        });
+      }
+      await this.persistPinTriesState(3, cardId || undefined);
+      throw new SmartCardError(
+        'Mã PIN mới không được trùng với 2 lần đổi PIN trước đó. Vui lòng chọn mã PIN khác.',
+        400,
+        { swHex: '6A89' }
+      );
     }
 
     const res = await pcscBridge.execute(buildChangePin(cleanOld, cleanNew));
@@ -506,8 +656,8 @@ export class CardService {
       const statusErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
       const parsedErr = statusErr.status.ok ? parseCardStatusBytes(statusErr.data) : null;
       const triesAfterErr = res.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
-      if (typeof triesAfterErr === 'number') {
-        await this.persistPinTriesState(triesAfterErr);
+      if (typeof triesAfterErr === 'number' && res.status.swHex !== '6A89') {
+        await this.persistPinTriesState(triesAfterErr, cardId || undefined);
       }
       throw new SmartCardError(res.status.message, 400, {
         swHex: res.status.swHex,
@@ -516,13 +666,20 @@ export class CardService {
       });
     }
 
+    const nextHistory = pushPreviousPinHash(prevHashes, cleanOld);
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-    pcscBridge.syncActiveSlotState({ pin: cleanNew, pinTriesRemaining: 3 });
+    pcscBridge.syncActiveSlotState({
+      pin: cleanNew,
+      pinTriesRemaining: 3,
+      pinHistoryHashes: nextHistory,
+    });
 
-    // Đồng bộ keyWrapVersion & khôi phục 3 lượt thử vào CSDL
+    // Đồng bộ keyWrapVersion, lịch sử 2 lần PIN cũ & khôi phục 3 lượt thử vào CSDL
     try {
-      const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
-      const cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
+      if (!cardId) {
+        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
+        cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
+      }
       if (cardId) {
         await prisma.cardMember.updateMany({
           where: { cardId },
@@ -530,6 +687,7 @@ export class CardService {
             keyWrapVersion: { increment: 1 },
             mockPinBackup: cleanNew,
             pinTriesRemaining: 3,
+            pinHistoryJson: JSON.stringify(nextHistory),
           },
         });
       }
@@ -572,12 +730,20 @@ export class CardService {
         const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
         const cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
         if (cardId) {
+          const existingMember = await prisma.cardMember.findUnique({ where: { cardId } });
+          const oldPin = existingMember?.mockPinBackup;
+          let nextHist = parsePinHistoryHashes(existingMember?.pinHistoryJson);
+          if (oldPin && oldPin !== cleanNewPin) {
+            nextHist = pushPreviousPinHash(nextHist, oldPin);
+          }
+          pcscBridge.syncActiveSlotState({ pinHistoryHashes: nextHist });
           await prisma.cardMember.updateMany({
             where: { cardId },
             data: {
               keyWrapVersion: { increment: 1 },
               mockPinBackup: cleanNewPin,
               pinTriesRemaining: 3,
+              pinHistoryJson: JSON.stringify(nextHist),
             },
           });
         }
@@ -761,13 +927,36 @@ export class CardService {
             lastSyncedCrc: crcHex,
             ...(computedChanges.design
               ? {
-                  parkSubtitle: computedChanges.design.parkSubtitle,
-                  customTagline: computedChanges.design.customTagline,
-                  patternStyle: computedChanges.design.patternStyle,
-                  showChip: computedChanges.design.showChip,
-                  showContactless: computedChanges.design.showContactless,
-                  showQrBack: computedChanges.design.showQrBack,
-                  holoFinish: computedChanges.design.holoFinish,
+                  ...(computedChanges.design.parkSubtitle !== undefined
+                    ? { parkSubtitle: computedChanges.design.parkSubtitle }
+                    : {}),
+                  ...(computedChanges.design.customTagline !== undefined
+                    ? { customTagline: computedChanges.design.customTagline }
+                    : {}),
+                  ...(computedChanges.design.patternStyle !== undefined
+                    ? { patternStyle: computedChanges.design.patternStyle }
+                    : {}),
+                  ...(computedChanges.design.showChip !== undefined
+                    ? { showChip: computedChanges.design.showChip }
+                    : {}),
+                  ...(computedChanges.design.showContactless !== undefined
+                    ? { showContactless: computedChanges.design.showContactless }
+                    : {}),
+                  ...(computedChanges.design.showQrBack !== undefined
+                    ? { showQrBack: computedChanges.design.showQrBack }
+                    : {}),
+                  ...(computedChanges.design.holoFinish !== undefined
+                    ? { holoFinish: computedChanges.design.holoFinish }
+                    : {}),
+                  ...(computedChanges.design.showAvatar !== undefined
+                    ? { showAvatar: computedChanges.design.showAvatar }
+                    : {}),
+                  ...(computedChanges.design.avatarDataUrl !== undefined
+                    ? { avatarDataUrl: computedChanges.design.avatarDataUrl }
+                    : {}),
+                  ...(computedChanges.design.imageLayout !== undefined
+                    ? { avatarLayoutJson: JSON.stringify(computedChanges.design.imageLayout) }
+                    : {}),
                 }
               : {}),
           },
@@ -864,8 +1053,60 @@ export class CardService {
     updates: Partial<CustomerCardData> & { design?: Partial<CardDesignConfig> },
     pinIfNeeded?: string
   ) {
-    return this.executeAtomicCardDbMutation(() => updates, {
-      pinIfNeeded,
+    const validationErr = validateCardProfileInput(
+      {
+        fullName: updates.fullName,
+        birthDate: updates.birthDate,
+        phone: updates.phone,
+        identityNumber: updates.identityNumber,
+        expiryDate: updates.expiryDate,
+      },
+      { requireAllFields: false }
+    );
+    if (validationErr) {
+      throw new SmartCardError(validationErr, 400);
+    }
+
+    const current = await this.readCardData(pinIfNeeded);
+    const mergedBirth = (updates.birthDate ?? current.profile.birthDate).trim();
+    const mergedExpiry = (updates.expiryDate ?? current.profile.expiryDate).trim();
+    const crossDateErr = validateCardProfileInput(
+      { birthDate: mergedBirth, expiryDate: mergedExpiry },
+      { requireAllFields: false }
+    );
+    if (crossDateErr) {
+      throw new SmartCardError(crossDateErr, 400);
+    }
+
+    if (updates.identityNumber !== undefined) {
+      const cleanCccd = updates.identityNumber.trim();
+      const dupCccd = await prisma.cardMember.findFirst({
+        where: {
+          identityNumber: cleanCccd,
+          status: { not: 0 },
+          cardId: { not: current.profile.cardId },
+        },
+      });
+      if (dupCccd) {
+        throw new SmartCardError(
+          `Số căn cước công dân ${cleanCccd} đã được đăng ký cho thẻ ${dupCccd.cardId} (${dupCccd.fullName}).`,
+          409
+        );
+      }
+    }
+
+    const sanitizedUpdates: Partial<CustomerCardData> & { design?: Partial<CardDesignConfig> } = {
+      ...updates,
+      ...(updates.fullName !== undefined ? { fullName: normalizeFullName(updates.fullName) } : {}),
+      ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
+      ...(updates.identityNumber !== undefined
+        ? { identityNumber: updates.identityNumber.trim() }
+        : {}),
+      ...(updates.birthDate !== undefined ? { birthDate: updates.birthDate.trim() } : {}),
+      ...(updates.expiryDate !== undefined ? { expiryDate: updates.expiryDate.trim() } : {}),
+    };
+
+    return this.executeAtomicCardDbMutation(() => sanitizedUpdates, {
       txType: 'PROFILE_EDIT',
       txReason: 'Cập nhật hồ sơ khách hàng đồng bộ Thẻ <-> SQLite',
     });
@@ -958,6 +1199,11 @@ export class CardService {
           showContactless: design.showContactless ?? existing.showContactless,
           showQrBack: design.showQrBack ?? existing.showQrBack,
           holoFinish: design.holoFinish ?? existing.holoFinish,
+          showAvatar: design.showAvatar ?? existing.showAvatar,
+          ...(design.avatarDataUrl !== undefined ? { avatarDataUrl: design.avatarDataUrl } : {}),
+          ...(design.imageLayout !== undefined
+            ? { avatarLayoutJson: JSON.stringify(design.imageLayout) }
+            : {}),
         },
       });
       return this.mapDesignFromMember(cardId, updated.themeId, updated);

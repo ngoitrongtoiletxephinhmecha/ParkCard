@@ -1,5 +1,6 @@
 export { Button } from './Button';
 export { Panel } from './Panel';
+export type { AccentTone } from './Panel';
 export { PageHeader } from './PageHeader';
 export { Tabs } from './Tabs';
 export type { TabItem } from './Tabs';

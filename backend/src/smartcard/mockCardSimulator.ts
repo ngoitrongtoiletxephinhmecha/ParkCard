@@ -10,6 +10,7 @@
 
 import crypto from 'node:crypto';
 import { APPLET_AID_HEX, CLA_PARKCARD, INS } from './apduBuilder';
+import { hashPinForHistory, pushPreviousPinHash } from '../utils/cardValidator';
 import {
   CARD_BLOCK_SIZE,
   CardTierCode,
@@ -65,6 +66,7 @@ export class MockCardSimulator {
   private aesIv: Buffer = Buffer.alloc(16, 0x00);
   private wrappedDekByPin: Buffer = Buffer.alloc(16, 0x00);
   private wrappedDekByAdmin: Buffer = Buffer.alloc(16, 0x00);
+  private pinHistoryHashes: string[] = [];
   private keyWrapVersion = 0;
 
   // RSA-1024 KeyPair bên trong chip
@@ -157,11 +159,20 @@ export class MockCardSimulator {
     return this.pinInitialized ? this.pinValue.toString('ascii') : null;
   }
 
+  public getPinHistoryHashes(): string[] {
+    return [...this.pinHistoryHashes];
+  }
+
+  public setPinHistoryHashes(hashes: string[]): void {
+    this.pinHistoryHashes = hashes.slice(0, 2);
+  }
+
   public syncFromRealCardState(opts: {
     blank?: boolean;
     pin?: string;
     raw128?: Buffer;
     pinTriesRemaining?: number;
+    pinHistoryHashes?: string[];
   }): void {
     if (opts.blank) {
       this.wipeAll();
@@ -183,6 +194,9 @@ export class MockCardSimulator {
     }
     if (opts.pinTriesRemaining !== undefined) {
       this.pinTriesRemaining = opts.pinTriesRemaining;
+    }
+    if (opts.pinHistoryHashes !== undefined) {
+      this.pinHistoryHashes = opts.pinHistoryHashes.slice(0, 2);
     }
   }
 
@@ -270,6 +284,7 @@ export class MockCardSimulator {
     this.pinValidated = true;
     this.sessionDek = dek;
     this.dataInitialized = false;
+    this.pinHistoryHashes = [];
     this.keyWrapVersion = 1;
   }
 
@@ -314,6 +329,7 @@ export class MockCardSimulator {
     this.dataInitialized = false;
     this.rsaInitialized = false;
     this.rsaPrivateKey = null;
+    this.pinHistoryHashes = [];
     this.keyWrapVersion = 0;
     this.pinTriesRemaining = MAX_PIN_TRIES;
     this.summaryMeta = { balance: 0, points: 0, fullName: '', themeId: 1 };
@@ -442,9 +458,21 @@ export class MockCardSimulator {
           return Buffer.from([0x63, 0xc0 | (this.pinTriesRemaining & 0x0f)]);
         }
 
+        const newPinAscii = newPin.toString('ascii');
+        if (
+          newPin.equals(oldPin) ||
+          this.pinHistoryHashes.includes(hashPinForHistory(newPinAscii))
+        ) {
+          return Buffer.from([0x6a, 0x89]);
+        }
+
         // Giải bọc DEK bằng oldPin -> Bọc lại chính DEK đó bằng newPin (encryptedCustomerData giữ nguyên 100%!)
         const dek = this.unwrapDek(oldPin, this.wrappedDekByPin);
         this.wrappedDekByPin = this.wrapDek(newPin, dek);
+        this.pinHistoryHashes = pushPreviousPinHash(
+          this.pinHistoryHashes,
+          oldPin.toString('ascii')
+        );
         this.pinValue = Buffer.from(newPin);
         this.pinTriesRemaining = MAX_PIN_TRIES;
         this.pinValidated = true;

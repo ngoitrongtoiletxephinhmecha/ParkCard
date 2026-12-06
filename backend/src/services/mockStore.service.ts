@@ -113,6 +113,15 @@ export interface GiftRedemptionLog {
   pointsAfter: number;
 }
 
+export interface CardImageLayout {
+  mode: 'badge' | 'full';
+  posX: number;
+  posY: number;
+  size: 'sm' | 'md' | 'lg';
+  shape: 'rounded' | 'circle';
+  overlayDim: number;
+}
+
 export interface CardDesignConfig {
   cardId: string;
   themeId: number;
@@ -123,6 +132,9 @@ export interface CardDesignConfig {
   showContactless: boolean;
   showQrBack: boolean;
   holoFinish: boolean;
+  showAvatar?: boolean;
+  avatarDataUrl?: string | null;
+  imageLayout?: CardImageLayout;
 }
 
 export interface RegisteredCardPublicKey {

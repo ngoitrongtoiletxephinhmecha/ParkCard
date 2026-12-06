@@ -45,6 +45,7 @@ model CardMember {
   keyWrapVersion    Int               @default(1)
   mockPinBackup     String            @default("123456")
   pinTriesRemaining Int               @default(3)
+  pinHistoryJson    String            @default("[]")
 
   // Giai đoạn 3: Đồng bộ giao dịch nguyên tử Thẻ <-> CSDL
   txCounter      Int               @default(1)
@@ -58,6 +59,9 @@ model CardMember {
   showContactless Boolean          @default(true)
   showQrBack      Boolean          @default(true)
   holoFinish      Boolean          @default(true)
+  showAvatar       Boolean          @default(true)
+  avatarDataUrl    String?
+  avatarLayoutJson String           @default("{}")
 
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt

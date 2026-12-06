@@ -145,6 +145,15 @@ export interface MemorySegmentInfo {
   decodedValue: string;
 }
 
+export interface CardImageLayout {
+  mode: 'badge' | 'full';
+  posX: number;
+  posY: number;
+  size: 'sm' | 'md' | 'lg';
+  shape: 'rounded' | 'circle';
+  overlayDim: number;
+}
+
 export interface CardDesignConfig {
   cardId: string;
   themeId: number;
@@ -155,6 +164,9 @@ export interface CardDesignConfig {
   showContactless: boolean;
   showQrBack: boolean;
   holoFinish: boolean;
+  showAvatar?: boolean;
+  avatarDataUrl?: string | null;
+  imageLayout?: CardImageLayout;
 }
 
 export interface FullCardPayload {
@@ -185,6 +197,7 @@ export interface DbCardMemberItem {
   txCounter: number;
   lastSyncedCrc: string;
   keyFingerprint: string | null;
+  avatarDataUrl?: string | null;
   updatedAt: string;
 }
 

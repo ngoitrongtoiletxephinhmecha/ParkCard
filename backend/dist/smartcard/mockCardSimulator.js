@@ -15,6 +15,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MockCardSimulator = void 0;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const apduBuilder_1 = require("./apduBuilder");
+const cardValidator_1 = require("../utils/cardValidator");
 const cardCodec_1 = require("./cardCodec");
 const MAX_PIN_TRIES = 3;
 const MIN_PIN_LEN = 4;
@@ -34,6 +35,7 @@ class MockCardSimulator {
     aesIv = Buffer.alloc(16, 0x00);
     wrappedDekByPin = Buffer.alloc(16, 0x00);
     wrappedDekByAdmin = Buffer.alloc(16, 0x00);
+    pinHistoryHashes = [];
     keyWrapVersion = 0;
     // RSA-1024 KeyPair bên trong chip
     rsaPrivateKey = null;
@@ -114,6 +116,12 @@ class MockCardSimulator {
     getPinAsciiForSwap() {
         return this.pinInitialized ? this.pinValue.toString('ascii') : null;
     }
+    getPinHistoryHashes() {
+        return [...this.pinHistoryHashes];
+    }
+    setPinHistoryHashes(hashes) {
+        this.pinHistoryHashes = hashes.slice(0, 2);
+    }
     syncFromRealCardState(opts) {
         if (opts.blank) {
             this.wipeAll();
@@ -136,6 +144,9 @@ class MockCardSimulator {
         }
         if (opts.pinTriesRemaining !== undefined) {
             this.pinTriesRemaining = opts.pinTriesRemaining;
+        }
+        if (opts.pinHistoryHashes !== undefined) {
+            this.pinHistoryHashes = opts.pinHistoryHashes.slice(0, 2);
         }
     }
     toSummary(slotId, label, isActiveInReader) {
@@ -215,6 +226,7 @@ class MockCardSimulator {
         this.pinValidated = true;
         this.sessionDek = dek;
         this.dataInitialized = false;
+        this.pinHistoryHashes = [];
         this.keyWrapVersion = 1;
     }
     encryptAndStore128(plain128) {
@@ -254,6 +266,7 @@ class MockCardSimulator {
         this.dataInitialized = false;
         this.rsaInitialized = false;
         this.rsaPrivateKey = null;
+        this.pinHistoryHashes = [];
         this.keyWrapVersion = 0;
         this.pinTriesRemaining = MAX_PIN_TRIES;
         this.summaryMeta = { balance: 0, points: 0, fullName: '', themeId: 1 };
@@ -375,9 +388,15 @@ class MockCardSimulator {
                     this.pinTriesRemaining = Math.max(0, this.pinTriesRemaining - 1);
                     return Buffer.from([0x63, 0xc0 | (this.pinTriesRemaining & 0x0f)]);
                 }
+                const newPinAscii = newPin.toString('ascii');
+                if (newPin.equals(oldPin) ||
+                    this.pinHistoryHashes.includes((0, cardValidator_1.hashPinForHistory)(newPinAscii))) {
+                    return Buffer.from([0x6a, 0x89]);
+                }
                 // Giải bọc DEK bằng oldPin -> Bọc lại chính DEK đó bằng newPin (encryptedCustomerData giữ nguyên 100%!)
                 const dek = this.unwrapDek(oldPin, this.wrappedDekByPin);
                 this.wrappedDekByPin = this.wrapDek(newPin, dek);
+                this.pinHistoryHashes = (0, cardValidator_1.pushPreviousPinHash)(this.pinHistoryHashes, oldPin.toString('ascii'));
                 this.pinValue = Buffer.from(newPin);
                 this.pinTriesRemaining = MAX_PIN_TRIES;
                 this.pinValidated = true;

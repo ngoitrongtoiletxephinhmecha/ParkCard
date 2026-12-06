@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
-import { Dot, Tone } from './components/ui';
+import { X, CheckCircle2, AlertTriangle, XCircle, Info } from 'lucide-react';
 import { CardProvider, useCardContext } from './context/CardContext';
 import { Sidebar, NavPageId } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
@@ -16,24 +15,34 @@ const ToastContainer: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 space-y-2 sm:w-96" role="status" aria-live="polite">
+    <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 space-y-2.5 sm:w-96" role="status" aria-live="polite">
       {toasts.map((t) => {
-        const tone: Tone =
-          t.type === 'success' ? 'ok' : t.type === 'error' ? 'error' : t.type === 'warning' ? 'warn' : 'info';
+        const meta =
+          t.type === 'success'
+            ? { border: 'border-l-emerald-500', iconBg: 'bg-emerald-50 text-emerald-600', Icon: CheckCircle2 }
+            : t.type === 'error'
+              ? { border: 'border-l-rose-500', iconBg: 'bg-rose-50 text-rose-600', Icon: XCircle }
+              : t.type === 'warning'
+                ? { border: 'border-l-amber-500', iconBg: 'bg-amber-50 text-amber-600', Icon: AlertTriangle }
+                : { border: 'border-l-indigo-500', iconBg: 'bg-indigo-50 text-indigo-600', Icon: Info };
+        const Icon = meta.Icon;
         return (
-          <div key={t.id} className="panel flex items-start gap-3 pl-4 pr-2 py-3">
-            <span className="mt-2">
-              <Dot tone={tone} />
+          <div
+            key={t.id}
+            className={`panel border-l-4 ${meta.border} shadow-lg flex items-start gap-3 pl-3.5 pr-2 py-3`}
+          >
+            <span className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${meta.iconBg}`}>
+              <Icon className="w-4 h-4" />
             </span>
-            <div className="flex-1 min-w-0 py-px">
-              <div className="text-sm font-medium text-ink">{t.title}</div>
-              {t.detail && <div className="mt-1 text-xs text-stone-500">{t.detail}</div>}
+            <div className="flex-1 min-w-0 py-0.5">
+              <div className="text-sm font-semibold text-ink">{t.title}</div>
+              {t.detail && <div className="mt-0.5 text-xs text-slate-600">{t.detail}</div>}
             </div>
             <button
               type="button"
               onClick={() => dismissToast(t.id)}
               aria-label="Đóng thông báo"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-400 hover:text-ink hover:bg-ground-alt shrink-0"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-ink hover:bg-slate-100 shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

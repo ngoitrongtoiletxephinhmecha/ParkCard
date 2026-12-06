@@ -25,6 +25,7 @@ import {
 } from './apduBuilder';
 import { PublicCardPeek, decodePublicPeek } from './cardCodec';
 import { CardSlotSummary, MockCardSimulator } from './mockCardSimulator';
+import { parsePinHistoryHashes } from '../utils/cardValidator';
 
 export type CardMode = 'pcsc' | 'mock';
 
@@ -572,6 +573,12 @@ export class PcscBridge {
     return slot.simulator.toSummary(slot.slotId, slot.label, true);
   }
 
+  public getActiveSlotPinHistory(): string[] {
+    const slot = this.getActiveMockSlot();
+    if (!slot) return [];
+    return slot.simulator.getPinHistoryHashes();
+  }
+
   /**
    * Trả về danh sách tất cả các thẻ trong Khay Thẻ Ảo
    */
@@ -632,6 +639,7 @@ export class PcscBridge {
       txCounter: number;
       mockPinBackup: string;
       pinTriesRemaining?: number;
+      pinHistoryJson?: string;
     }>
   ): Array<{ cardId: string; slotId: string; modulusHex: string; exponentHex: string }> {
     const rebuilt: ManagedCardSlot[] = [];
@@ -676,6 +684,9 @@ export class PcscBridge {
         sim.syncFromRealCardState({
           pinTriesRemaining: Math.max(0, Math.min(3, m.pinTriesRemaining)),
         });
+      }
+      if (m.pinHistoryJson) {
+        sim.setPinHistoryHashes(parsePinHistoryHashes(m.pinHistoryJson));
       }
 
       rebuilt.push({
@@ -727,16 +738,21 @@ export class PcscBridge {
     pin?: string;
     raw128?: Buffer;
     pinTriesRemaining?: number;
+    pinHistoryHashes?: string[];
   }): void {
-    if (this.mode !== 'pcsc') return;
     let slot = this.getActiveMockSlot();
     if (!slot && this.cardDeck.length > 0) {
       this.activeSlotId = this.cardDeck[0].slotId;
       slot = this.cardDeck[0];
     }
-    if (slot) {
-      slot.simulator.syncFromRealCardState(opts);
+    if (!slot) return;
+    if (this.mode !== 'pcsc') {
+      if (opts.pinHistoryHashes !== undefined) {
+        slot.simulator.setPinHistoryHashes(opts.pinHistoryHashes);
+      }
+      return;
     }
+    slot.simulator.syncFromRealCardState(opts);
   }
 
   /**

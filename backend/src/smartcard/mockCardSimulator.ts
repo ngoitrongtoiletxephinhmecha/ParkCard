@@ -1,22 +1,15 @@
-/**
- * mockCardSimulator.ts
- * Trình mô phỏng thẻ ảo Java Card 2.2.2 trong bộ nhớ (Phiên bản Giai đoạn 2 — Mốc 2).
- * Thực thi 100% thuật toán mật mã học thật bằng `node:crypto` khớp từng byte với `ParkCardApplet.java`:
- * - Mã hóa khối dữ liệu 128-byte trên EEPROM bằng AES-128-CBC (NOPAD).
- * - Bọc khóa kép (Dual Key-Wrapping): DEK 16-byte được bọc bởi KEK = SHA1(cardSalt || PIN)[0..15]
- *   và dự phòng bởi KEK_ADMIN = SHA1(cardSalt || AdminKey)[0..15].
- * - Sinh cặp khóa thật RSA-1024, xuất Modulus (128B) / Exponent (3B) & ký số RSA-SHA1 PKCS#1 v1.5.
- */
-
+import { hashPinForHistory, parsePinHistoryHashes } from '../utils/cardValidator';
+import { serialize, deserialize } from 'node:v8';
+import { validateProfile } from '../utils/validation';
 import crypto from 'node:crypto';
 import { APPLET_AID_HEX, CLA_PARKCARD, INS } from './apduBuilder';
-import { hashPinForHistory, pushPreviousPinHash } from '../utils/cardValidator';
 import {
   CARD_BLOCK_SIZE,
   CardTierCode,
   CustomerCardData,
   TIER_LABELS,
   decodePublicPeek,
+  decodeCustomerData,
   encodeCustomerData,
 } from './cardCodec';
 
@@ -51,8 +44,30 @@ export interface CardSlotSummary {
 }
 
 export class MockCardSimulator {
+  private adminValid = false;
+  private pukTriesRemaining = 5;
+  private mustChangePin = false;
+  private avatar = Buffer.alloc(6144);
+  private avatarIv: Buffer = Buffer.alloc(16);
+  private avatarLength = 0;
+  private pendingLength = 0;
+  private written = 0;
   private appletSelected = false;
   private pinValue: Buffer;
+  private previousPins: Buffer[] = [];
+  private legacyPins: string[] = [];
+
+  public importPinState(tries: number, history: string) {
+    this.pinTriesRemaining = Math.max(0, Math.min(MAX_PIN_TRIES, tries));
+    this.legacyPins = parsePinHistoryHashes(history).slice(0, 2);
+  }
+
+  private rotatePin(verifier: Buffer) {
+    if (this.pinValue.equals(verifier)) return;
+    this.previousPins = [this.pinValue, ...this.previousPins].slice(0, 2);
+    this.legacyPins = this.legacyPins.slice(0, 2 - this.previousPins.length);
+    this.pinValue = verifier;
+  }
   private pinInitialized = false;
   private pinValidated = false;
   private pinTriesRemaining = MAX_PIN_TRIES;
@@ -66,7 +81,6 @@ export class MockCardSimulator {
   private aesIv: Buffer = Buffer.alloc(16, 0x00);
   private wrappedDekByPin: Buffer = Buffer.alloc(16, 0x00);
   private wrappedDekByAdmin: Buffer = Buffer.alloc(16, 0x00);
-  private pinHistoryHashes: string[] = [];
   private keyWrapVersion = 0;
 
   // RSA-1024 KeyPair bên trong chip
@@ -93,12 +107,12 @@ export class MockCardSimulator {
     this.adminMasterKey = Buffer.from(adminKey.padEnd(8, '9').slice(0, 8), 'ascii');
     const serialByte = ((seed?.slotIndex ?? 1) & 0xff).toString(16).toUpperCase().padStart(2, '0');
     this.atrHex = `3B8F8001804F0CA000000306030002000000${serialByte}6A`;
-    this.pinValue = Buffer.from('000000', 'ascii');
+    this.pinValue = Buffer.alloc(32);
 
     if (!seed?.blank) {
       const initialPin = seed?.pin || '123456';
       const initialProfile: CustomerCardData = seed?.profile || {
-        cardId: 'PK-2026-0001',
+        cardId: 'PK-20261216-0001',
         fullName: 'Nguyễn Minh Anh',
         birthDate: '2003-08-15',
         phone: '0908123456',
@@ -115,7 +129,7 @@ export class MockCardSimulator {
         txCounter: 1,
       };
 
-      // Cá thể hóa thẻ mẫu bằng đúng quy trình mật mã học Mốc 2:
+      // Khởi tạo hồ sơ mẫu bằng thuật toán của applet v3.
       this.initializePinAndKeys(Buffer.from(initialPin, 'ascii'));
       const rawPlain = encodeCustomerData(initialProfile);
       this.encryptAndStore128(rawPlain);
@@ -146,58 +160,39 @@ export class MockCardSimulator {
     this.appletSelected = false;
   }
 
-  public getRawCustomerData(): Buffer {
-    if (!this.dataInitialized) return Buffer.alloc(CARD_BLOCK_SIZE, 0x00);
-    // Giải mã nội bộ thông qua khóa dự phòng Admin phục vụ đồng bộ nạp sang chip JCIDE khi đổi thẻ
-    const dek = this.unwrapDek(this.adminMasterKey, this.wrappedDekByAdmin);
-    const decipher = crypto.createDecipheriv('aes-128-cbc', dek, this.aesIv);
-    decipher.setAutoPadding(false);
-    return Buffer.concat([decipher.update(this.encryptedCustomerData), decipher.final()]);
+  // Only non-session fields are persisted. The outer AEAD binds the simulated chip to its ID.
+  public seal(key: Buffer, id: string) {
+    const {
+      sessionDek,
+      pinValidated,
+      adminValid,
+      rsaSigCache,
+      appletSelected,
+      pendingLength,
+      written,
+      rsaPrivateKey,
+      ...state
+    } = this;
+    const nonce = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from(id));
+    const payload = serialize({
+      state,
+      privateDer: rsaPrivateKey?.export({ type: 'pkcs8', format: 'der' }),
+    });
+    return Buffer.concat([nonce, cipher.update(payload), cipher.final(), cipher.getAuthTag()]);
   }
 
-  public getPinAsciiForSwap(): string | null {
-    return this.pinInitialized ? this.pinValue.toString('ascii') : null;
-  }
-
-  public getPinHistoryHashes(): string[] {
-    return [...this.pinHistoryHashes];
-  }
-
-  public setPinHistoryHashes(hashes: string[]): void {
-    this.pinHistoryHashes = hashes.slice(0, 2);
-  }
-
-  public syncFromRealCardState(opts: {
-    blank?: boolean;
-    pin?: string;
-    raw128?: Buffer;
-    pinTriesRemaining?: number;
-    pinHistoryHashes?: string[];
-  }): void {
-    if (opts.blank) {
-      this.wipeAll();
-      return;
-    }
-    if (opts.pin && !this.pinInitialized) {
-      this.initializePinAndKeys(Buffer.from(opts.pin, 'ascii'));
-    } else if (opts.pin && this.pinInitialized) {
-      const dek = this.unwrapDek(this.adminMasterKey, this.wrappedDekByAdmin);
-      this.pinValue = Buffer.from(opts.pin, 'ascii');
-      this.wrappedDekByPin = this.wrapDek(this.pinValue, dek);
-      this.keyWrapVersion++;
-    }
-    if (opts.raw128 && opts.raw128.length === CARD_BLOCK_SIZE && this.pinInitialized) {
-      const dek = this.unwrapDek(this.adminMasterKey, this.wrappedDekByAdmin);
-      this.sessionDek = dek;
-      this.encryptAndStore128(opts.raw128);
-      this.clearSessionSecrets();
-    }
-    if (opts.pinTriesRemaining !== undefined) {
-      this.pinTriesRemaining = opts.pinTriesRemaining;
-    }
-    if (opts.pinHistoryHashes !== undefined) {
-      this.pinHistoryHashes = opts.pinHistoryHashes.slice(0, 2);
-    }
+  public restore(key: Buffer, id: string, data: Buffer) {
+    const cipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+    cipher.setAAD(Buffer.from(id));
+    cipher.setAuthTag(data.subarray(-16));
+    const { state, privateDer } = deserialize(
+      Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]),
+    );
+    Object.assign(this, state);
+    this.rsaPrivateKey = crypto.createPrivateKey({ key: privateDer, format: 'der', type: 'pkcs8' });
+    this.resetSession();
   }
 
   public toSummary(slotId: string, label: string, isActiveInReader: boolean): CardSlotSummary {
@@ -213,9 +208,7 @@ export class MockCardSimulator {
       pinLocked: this.pinInitialized && this.pinTriesRemaining === 0,
       pinTriesRemaining: this.pinTriesRemaining,
       cardId: isBlank ? '' : peek.cardId,
-      fullName: isBlank
-        ? 'Phôi Thẻ Trắng (Chưa phát hành)'
-        : this.summaryMeta.fullName || peek.cardId,
+      fullName: isBlank ? 'Phôi Thẻ Trắng (Chưa phát hành)' : this.summaryMeta.fullName || peek.cardId,
       tier,
       tierName: isBlank ? 'Blank EEPROM' : TIER_LABELS[tier],
       balance: isBlank ? 0 : this.summaryMeta.balance,
@@ -229,7 +222,7 @@ export class MockCardSimulator {
   // ======================== ENGINE MẬT MÃ HỌC NỘI BỘ ========================
 
   private deriveKek(secret: Buffer): Buffer {
-    return crypto.createHash('sha1').update(this.cardSalt).update(secret).digest().subarray(0, 16);
+    return crypto.pbkdf2Sync(secret, this.cardSalt, 100, 16, 'sha1');
   }
 
   private wrapDek(secret: Buffer, plainDek: Buffer): Buffer {
@@ -266,6 +259,10 @@ export class MockCardSimulator {
     this.rsaInitialized = true;
   }
 
+  private verifier(secret: Buffer) {
+    return crypto.createHash('sha256').update(this.deriveKek(secret)).digest();
+  }
+
   private initializePinAndKeys(pinBuf: Buffer): void {
     this.cardSalt = crypto.randomBytes(8);
     this.aesIv = crypto.randomBytes(16);
@@ -278,13 +275,17 @@ export class MockCardSimulator {
       this.generateRsa1024KeyPair();
     }
 
-    this.pinValue = Buffer.from(pinBuf);
+    this.previousPins = [];
+    this.legacyPins = [];
+    this.pinValue = this.verifier(pinBuf);
+    this.mustChangePin = true;
+    this.avatarLength = this.pendingLength = 0;
+    this.avatar.fill(0);
     this.pinInitialized = true;
     this.pinTriesRemaining = MAX_PIN_TRIES;
-    this.pinValidated = true;
+    this.pinValidated = false;
     this.sessionDek = dek;
     this.dataInitialized = false;
-    this.pinHistoryHashes = [];
     this.keyWrapVersion = 1;
   }
 
@@ -300,8 +301,7 @@ export class MockCardSimulator {
 
     // Cập nhật thông tin tóm tắt cho thanh Khay Đổi Thẻ
     const zeroIdx = plain128.subarray(20, 56).indexOf(0x00);
-    const nameSlice =
-      zeroIdx >= 0 ? plain128.subarray(20, 20 + zeroIdx) : plain128.subarray(20, 56);
+    const nameSlice = zeroIdx >= 0 ? plain128.subarray(20, 20 + zeroIdx) : plain128.subarray(20, 56);
     this.summaryMeta = {
       fullName: nameSlice.toString('utf8').trim(),
       balance: plain128.readUInt32BE(72),
@@ -311,6 +311,9 @@ export class MockCardSimulator {
   }
 
   private clearSessionSecrets(): void {
+    this.pinValidated = this.adminValid = false;
+    this.pendingLength = 0;
+    this.rsaSigCache.fill(0);
     if (this.sessionDek) {
       this.sessionDek.fill(0x00);
       this.sessionDek = null;
@@ -319,6 +322,15 @@ export class MockCardSimulator {
 
   private wipeAll(): void {
     this.clearSessionSecrets();
+    this.avatar.fill(0);
+    this.avatarIv.fill(0);
+    this.avatarLength = 0;
+    this.mustChangePin = false;
+    this.cardSalt.fill(0);
+    this.previousPins = [];
+    this.legacyPins = [];
+    this.pinValue.fill(0);
+    this.rsaModulusBytes.fill(0);
     this.encryptedCustomerData.fill(0x00);
     this.publicHeaderPeek.fill(0x00);
     this.aesIv.fill(0x00);
@@ -329,7 +341,6 @@ export class MockCardSimulator {
     this.dataInitialized = false;
     this.rsaInitialized = false;
     this.rsaPrivateKey = null;
-    this.pinHistoryHashes = [];
     this.keyWrapVersion = 0;
     this.pinTriesRemaining = MAX_PIN_TRIES;
     this.summaryMeta = { balance: 0, points: 0, fullName: '', themeId: 1 };
@@ -348,8 +359,12 @@ export class MockCardSimulator {
 
     if (cla === 0x00 && ins === 0xa4) {
       const lc = command[4] ?? 0;
-      const aidHex = command.subarray(5, 5 + lc).toString('hex').toUpperCase();
+      const aidHex = command
+        .subarray(5, 5 + lc)
+        .toString('hex')
+        .toUpperCase();
       if (aidHex === APPLET_AID_HEX) {
+        this.clearSessionSecrets();
         this.appletSelected = true;
         return Buffer.from([0x90, 0x00]);
       }
@@ -367,207 +382,245 @@ export class MockCardSimulator {
     const lc = command.length > 5 ? command[4] : 0;
     const cdata = command.length > 5 ? command.subarray(5, 5 + lc) : Buffer.alloc(0);
 
+    const idx = command[3];
+    const sw = (n = 0x9000) => Buffer.from([n >> 8, n & 255]);
+    const out = (data: Buffer) => Buffer.concat([data, sw()]);
+    if (cdata.length !== lc || (lc && command.length > lc + 6)) return sw(0x6700);
+    if (idx && ins !== INS.WRITE_AVATAR && ins !== INS.READ_AVATAR) return sw(0x6a86);
+    const admin = (candidate: Buffer) => {
+      this.adminValid = false;
+      if (!this.pukTriesRemaining) return sw(0x6983);
+      if (candidate.length !== 8 || this.validatePinFormat(candidate)) return sw(0x6a80);
+      if (!this.checkAdminKey(candidate)) {
+        this.clearSessionSecrets();
+        return sw(--this.pukTriesRemaining ? 0x63c0 | this.pukTriesRemaining : 0x6983);
+      }
+      this.pukTriesRemaining = 5;
+      this.adminValid = true;
+      if (this.pinInitialized) this.sessionDek = this.unwrapDek(candidate, this.wrappedDekByAdmin);
+      return null;
+    };
+    const user = (candidate: Buffer) => {
+      this.clearSessionSecrets();
+      if (!this.pinInitialized) return sw(0x6985);
+      if (!this.pinTriesRemaining) return sw(0x6983);
+      if (this.validatePinFormat(candidate)) return sw(0x6a80);
+      if (!crypto.timingSafeEqual(this.verifier(candidate), this.pinValue)) {
+        return sw(--this.pinTriesRemaining ? 0x63c0 | this.pinTriesRemaining : 0x6983);
+      }
+      this.pinTriesRemaining = 3;
+      this.pinValidated = true;
+      this.sessionDek = this.unwrapDek(candidate, this.wrappedDekByPin);
+      return null;
+    };
+    const access = () => {
+      if (!this.sessionDek || !(this.adminValid || this.pinValidated)) return sw(0x6982);
+      if (!this.adminValid && this.mustChangePin) return sw(0x6986);
+      return null;
+    };
+    const plain = () => {
+      const d = crypto.createDecipheriv('aes-128-cbc', this.sessionDek!, this.aesIv);
+      d.setAutoPadding(false);
+      return Buffer.concat([d.update(this.encryptedCustomerData), d.final()]);
+    };
     switch (ins) {
-      case INS.GET_STATUS: {
-        const isLocked = this.pinInitialized && this.pinTriesRemaining === 0 ? 1 : 0;
-        return Buffer.from([
-          0x02,
-          0x00,
-          0x02,
-          this.pinInitialized ? 0x01 : 0x00,
-          this.pinValidated && this.sessionDek !== null ? 0x01 : 0x00,
-          this.pinTriesRemaining,
-          this.dataInitialized ? 0x01 : 0x00,
-          isLocked,
-          this.pinInitialized ? 0x01 : 0x00,
-          this.rsaInitialized ? 0x01 : 0x00,
-          0x90,
-          0x00,
-        ]);
-      }
-
-      case INS.SETUP_PIN: {
-        let pinBuf = cdata;
-        if (p1 === 0x00) {
-          if (this.pinInitialized) {
-            return Buffer.from([0x69, 0x85]);
-          }
-        } else if (p1 === 0x01) {
-          if (cdata.length < 8 + MIN_PIN_LEN || cdata.length > 8 + MAX_PIN_LEN) {
-            return Buffer.from([0x67, 0x00]);
-          }
-          if (!this.checkAdminKey(cdata.subarray(0, 8))) {
-            return Buffer.from([0x69, 0x82]);
-          }
-          pinBuf = cdata.subarray(8);
-        } else {
-          return Buffer.from([0x6a, 0x86]);
-        }
-
-        const formatErr = this.validatePinFormat(pinBuf);
-        if (formatErr) return formatErr;
-
-        this.initializePinAndKeys(pinBuf);
-        return Buffer.from([0x90, 0x00]);
-      }
-
-      case INS.VERIFY_PIN: {
-        if (!this.pinInitialized) return Buffer.from([0x69, 0x85]);
-        if (this.pinTriesRemaining === 0) return Buffer.from([0x69, 0x83]);
-        if (cdata.length < MIN_PIN_LEN || cdata.length > MAX_PIN_LEN) {
-          return Buffer.from([0x67, 0x00]);
-        }
-
-        if (cdata.equals(this.pinValue)) {
-          this.pinTriesRemaining = MAX_PIN_TRIES;
-          this.pinValidated = true;
-          this.sessionDek = this.unwrapDek(cdata, this.wrappedDekByPin);
-          return Buffer.from([0x90, 0x00]);
-        } else {
-          this.clearSessionSecrets();
-          this.pinValidated = false;
-          this.pinTriesRemaining = Math.max(0, this.pinTriesRemaining - 1);
-          return Buffer.from([0x63, 0xc0 | (this.pinTriesRemaining & 0x0f)]);
-        }
-      }
-
-      case INS.CHANGE_PIN: {
-        if (!this.pinInitialized) return Buffer.from([0x69, 0x85]);
-        if (this.pinTriesRemaining === 0) return Buffer.from([0x69, 0x83]);
-        if (cdata.length < 2 + MIN_PIN_LEN + MIN_PIN_LEN) {
-          return Buffer.from([0x67, 0x00]);
-        }
-
-        const oldLen = cdata[0];
-        if (oldLen < MIN_PIN_LEN || oldLen > MAX_PIN_LEN) return Buffer.from([0x6a, 0x80]);
-        const newLenPos = 1 + oldLen;
-        if (newLenPos >= cdata.length) return Buffer.from([0x67, 0x00]);
-        const newLen = cdata[newLenPos];
-        if (newLenPos + 1 + newLen !== cdata.length) return Buffer.from([0x67, 0x00]);
-
-        const oldPin = cdata.subarray(1, 1 + oldLen);
-        const newPin = cdata.subarray(newLenPos + 1, newLenPos + 1 + newLen);
-
-        const formatErr = this.validatePinFormat(newPin);
-        if (formatErr) return formatErr;
-
-        if (!oldPin.equals(this.pinValue)) {
-          this.clearSessionSecrets();
-          this.pinValidated = false;
-          this.pinTriesRemaining = Math.max(0, this.pinTriesRemaining - 1);
-          return Buffer.from([0x63, 0xc0 | (this.pinTriesRemaining & 0x0f)]);
-        }
-
-        const newPinAscii = newPin.toString('ascii');
-        if (
-          newPin.equals(oldPin) ||
-          this.pinHistoryHashes.includes(hashPinForHistory(newPinAscii))
-        ) {
-          return Buffer.from([0x6a, 0x89]);
-        }
-
-        // Giải bọc DEK bằng oldPin -> Bọc lại chính DEK đó bằng newPin (encryptedCustomerData giữ nguyên 100%!)
-        const dek = this.unwrapDek(oldPin, this.wrappedDekByPin);
-        this.wrappedDekByPin = this.wrapDek(newPin, dek);
-        this.pinHistoryHashes = pushPreviousPinHash(
-          this.pinHistoryHashes,
-          oldPin.toString('ascii')
+      case INS.GET_STATUS:
+        return out(
+          Buffer.from([
+            3,
+            0,
+            3,
+            +this.pinInitialized,
+            +this.pinValidated,
+            this.pinTriesRemaining,
+            +this.dataInitialized,
+            +(this.pinTriesRemaining === 0),
+            +this.pinInitialized,
+            +this.rsaInitialized,
+            +this.mustChangePin,
+            +this.adminValid,
+            this.pukTriesRemaining,
+            +(this.avatarLength > 0),
+          ]),
         );
-        this.pinValue = Buffer.from(newPin);
-        this.pinTriesRemaining = MAX_PIN_TRIES;
-        this.pinValidated = true;
-        this.sessionDek = dek;
+      case INS.VERIFY_ADMIN:
+        return admin(cdata) || sw();
+      case INS.SETUP_PIN: {
+        if (p1 > 1) return sw(0x6a86);
+        if (p1) {
+          const fail = admin(cdata.subarray(0, 8));
+          if (fail) return fail;
+        }
+        if (!this.adminValid) return sw(0x6982);
+        if (this.pinInitialized && !p1) return sw(0x6985);
+        const pin = cdata.subarray(p1 ? 8 : 0);
+        if (!pin.equals(Buffer.from('123456'))) return sw(0x6a80);
+        this.rsaInitialized = false;
+        this.initializePinAndKeys(pin);
+        return sw();
+      }
+      case INS.VERIFY_PIN:
+        return user(cdata) || sw();
+      case INS.CHANGE_PIN: {
+        const split = 1 + cdata[0];
+        if (split + 1 + cdata[split] !== lc) return sw(0x6700);
+        const old = cdata.subarray(1, split),
+          next = cdata.subarray(split + 1);
+        if (this.validatePinFormat(next)) return sw(0x6a80);
+        const fail = user(old);
+        if (fail) return fail;
+        if (old.equals(next)) return sw(0x6984);
+        const verifier = this.verifier(next);
+        if (this.previousPins.some((pin) => pin.equals(verifier)) ||
+            this.legacyPins.includes(hashPinForHistory(next.toString('ascii')))) return sw(0x6a89);
+        this.wrappedDekByPin = this.wrapDek(next, this.sessionDek!);
+        this.rotatePin(verifier);
+        this.mustChangePin = false;
         this.keyWrapVersion++;
-        return Buffer.from([0x90, 0x00]);
+        return sw();
       }
-
+      case INS.CHANGE_ADMIN_KEY: {
+        if (lc !== 16 || this.validatePinFormat(cdata.subarray(8))) return sw(0x6a80);
+        const fail = admin(cdata.subarray(0, 8));
+        if (fail) return fail;
+        if (this.checkAdminKey(cdata.subarray(8))) return sw(0x6984);
+        this.adminMasterKey = Buffer.from(cdata.subarray(8));
+        if (this.sessionDek) this.wrappedDekByAdmin = this.wrapDek(this.adminMasterKey, this.sessionDek);
+        this.clearSessionSecrets();
+        return sw();
+      }
       case INS.UNBLOCK_PIN: {
-        if (!this.pinInitialized) return Buffer.from([0x69, 0x85]);
-        if (
-          cdata.length !== 8 &&
-          (cdata.length < 8 + MIN_PIN_LEN || cdata.length > 8 + MAX_PIN_LEN)
-        ) {
-          return Buffer.from([0x67, 0x00]);
-        }
-        if (!this.checkAdminKey(cdata.subarray(0, 8))) {
-          return Buffer.from([0x69, 0x82]);
-        }
-
-        this.clearSessionSecrets();
-        if (cdata.length > 8) {
-          const newPin = cdata.subarray(8);
-          const formatErr = this.validatePinFormat(newPin);
-          if (formatErr) return formatErr;
-
-          // Khôi phục DEK qua khóa bọc dự phòng Admin rồi bọc lại theo PIN mới!
-          const recoveredDek = this.unwrapDek(this.adminMasterKey, this.wrappedDekByAdmin);
-          this.wrappedDekByPin = this.wrapDek(newPin, recoveredDek);
-          this.pinValue = Buffer.from(newPin);
+        if (!this.pinInitialized) return sw(0x6985);
+        const next = cdata.subarray(8);
+        if (lc !== 8 && this.validatePinFormat(next)) return sw(0x6a80);
+        const fail = admin(cdata.subarray(0, 8));
+        if (fail) return fail;
+        if (next.length) {
+          this.wrappedDekByPin = this.wrapDek(next, this.sessionDek!);
+          this.rotatePin(this.verifier(next));
           this.keyWrapVersion++;
+          this.mustChangePin = true;
         }
-        this.pinTriesRemaining = MAX_PIN_TRIES;
-        this.pinValidated = false;
-        return Buffer.from([0x90, 0x00]);
-      }
-
-      case INS.LOGOUT_PIN: {
+        this.pinTriesRemaining = 3;
         this.clearSessionSecrets();
-        this.pinValidated = false;
-        return Buffer.from([0x90, 0x00]);
+        return sw();
       }
-
+      case INS.LOGOUT_PIN:
+        if (p1 === 1 && this.pinValidated) this.adminValid = false;
+        else this.clearSessionSecrets();
+        return sw();
       case INS.WRITE_DATA: {
-        const authErr = this.checkPinAndDekUnlocked();
-        if (authErr) return authErr;
-        if (cdata.length !== CARD_BLOCK_SIZE) return Buffer.from([0x67, 0x00]);
-
+        if (p1 > 1) return sw(0x6a86);
+        if (p1 ? !this.pinValidated || !this.dataInitialized : !this.adminValid) return sw(0x6982);
+        if (p1 && this.mustChangePin) return sw(0x6986);
+        const fail = access();
+        if (fail) return fail;
+        if (lc !== 128) return sw(0x6700);
+        if (p1) {
+          const previous = plain();
+          for (const [lo, hi] of [
+            [0, 56],
+            [72, 84],
+            [86, 88],
+            [120, 122],
+          ]) {
+            if (!previous.subarray(lo, hi).equals(cdata.subarray(lo, hi))) return sw(0x6982);
+          }
+        }
+        try {
+          const decoded = decodeCustomerData(cdata);
+          if (!decoded.crcValid || !encodeCustomerData(decoded).equals(cdata)) return sw(0x6a80);
+          validateProfile(decoded);
+          if (!this.dataInitialized && decoded.balance > 50000000) return sw(0x6a80);
+          if (this.dataInitialized) {
+            const delta = decoded.balance - plain().readUInt32BE(72);
+            if (delta > 20000000 || (delta > 0 && delta < 2000)) return sw(0x6a80);
+          }
+        } catch {
+          return sw(0x6a80);
+        }
+        this.aesIv = crypto.randomBytes(16);
         this.encryptAndStore128(cdata);
-        return Buffer.from([0x90, 0x00]);
+        return sw();
       }
-
-      case INS.READ_DATA: {
-        if (p1 === 0x01) {
-          return Buffer.concat([this.publicHeaderPeek.subarray(0, 20), Buffer.from([0x90, 0x00])]);
-        }
-        if (p1 !== 0x00) {
-          return Buffer.from([0x6a, 0x86]);
-        }
-        const authErr = this.checkPinAndDekUnlocked();
-        if (authErr) return authErr;
-
-        if (!this.dataInitialized || !this.sessionDek) {
-          return Buffer.concat([Buffer.alloc(CARD_BLOCK_SIZE, 0x00), Buffer.from([0x90, 0x00])]);
-        }
-
-        const decipher = crypto.createDecipheriv('aes-128-cbc', this.sessionDek, this.aesIv);
-        decipher.setAutoPadding(false);
-        const plain128 = Buffer.concat([
-          decipher.update(this.encryptedCustomerData),
-          decipher.final(),
-        ]);
-        return Buffer.concat([plain128, Buffer.from([0x90, 0x00])]);
-      }
-
+      case INS.READ_DATA:
+        if (p1 === 1) return out(this.publicHeaderPeek);
+        if (p1) return sw(0x6a86);
+        return access() || (this.dataInitialized ? out(plain()) : sw(0x6985));
       case INS.READ_CIPHERTEXT: {
-        const verBuf = Buffer.alloc(2);
-        verBuf.writeUInt16BE(this.keyWrapVersion & 0xffff, 0);
-        return Buffer.concat([
-          verBuf,
-          this.aesIv,
-          this.wrappedDekByPin,
-          this.encryptedCustomerData,
-          Buffer.from([0x90, 0x00]),
-        ]);
+        if (!this.adminValid) return sw(0x6982);
+        if (!this.pinInitialized) return sw(0x6985);
+        const version = Buffer.alloc(2);
+        version.writeUInt16BE(this.keyWrapVersion & 65535);
+        return out(
+          Buffer.concat([version, this.aesIv, this.wrappedDekByPin, this.encryptedCustomerData]),
+        );
       }
-
+      case INS.WRITE_AVATAR:
+      case INS.READ_AVATAR: {
+        if ((ins === INS.WRITE_AVATAR || p1 === 2) && !this.adminValid) return sw(0x6982);
+        const fail = access();
+        if (fail) return fail;
+        if (idx > 31 || p1 > 2) return sw(0x6a86);
+        const offset = idx * 192;
+        const iv = idx ? this.avatar.subarray(offset - 16, offset) : this.avatarIv;
+        if (ins === INS.WRITE_AVATAR) {
+          if (!p1) {
+            if (lc !== 2) return sw(0x6700);
+            const len = cdata.readUInt16BE();
+            if (len < 5 || len > 6144) return sw(0x6a80);
+            this.avatarLength = this.written = 0;
+            this.pendingLength = len;
+            this.avatarIv = crypto.randomBytes(16);
+            return sw();
+          }
+          const padded = Math.ceil(this.pendingLength / 16) * 16;
+          if (!padded) return sw(0x6985);
+          if (p1 === 2) {
+            if (this.written !== padded || lc) return sw(0x6985);
+            this.avatarLength = this.pendingLength;
+            this.pendingLength = 0;
+            return sw();
+          }
+          if (offset !== this.written || !lc || lc !== Math.min(192, padded - offset)) return sw(0x6700);
+          if (!idx && cdata.subarray(0, 3).toString('hex') !== 'ffd8ff') return sw(0x6a80);
+          for (let i = 0; i < lc; i++) {
+            const pos = i + offset - this.pendingLength;
+            if (
+              (pos === -2 && cdata[i] !== 255) ||
+              (pos === -1 && cdata[i] !== 217) ||
+              (pos >= 0 && cdata[i])
+            )
+              return sw(0x6a80);
+          }
+          const c = crypto.createCipheriv('aes-128-cbc', this.sessionDek!, iv);
+          c.setAutoPadding(false);
+          Buffer.concat([c.update(cdata), c.final()]).copy(this.avatar, offset);
+          this.written += lc;
+          return sw();
+        }
+        const padded = Math.ceil(this.avatarLength / 16) * 16;
+        if (!p1) {
+          const info = Buffer.alloc(8);
+          info.writeUInt16BE(this.avatarLength);
+          info.writeUInt16BE(padded, 2);
+          info.writeUInt16BE(192, 4);
+          info.writeUInt16BE(Math.ceil(padded / 192), 6);
+          return out(info);
+        }
+        if (offset >= padded) return sw(0x6a86);
+        const chunk = this.avatar.subarray(offset, Math.min(offset + 192, padded));
+        if (p1 === 2) return out(Buffer.concat([iv, chunk]));
+        const d = crypto.createDecipheriv('aes-128-cbc', this.sessionDek!, iv);
+        d.setAutoPadding(false);
+        return out(Buffer.concat([d.update(chunk), d.final()]));
+      }
       case INS.CLEAR_CARD: {
-        if (cdata.length !== 8) return Buffer.from([0x67, 0x00]);
-        if (!this.checkAdminKey(cdata)) return Buffer.from([0x69, 0x82]);
-
+        const fail = admin(cdata);
+        if (fail) return fail;
         this.wipeAll();
-        return Buffer.from([0x90, 0x00]);
+        return sw();
       }
-
       case INS.GET_PUBKEY_MOD: {
         if (!this.rsaInitialized) return Buffer.from([0x69, 0x85]);
         return Buffer.concat([this.rsaModulusBytes, Buffer.from([0x90, 0x00])]);
@@ -603,7 +656,8 @@ export class MockCardSimulator {
 
       case INS.GEN_RSA_KEYPAIR: {
         if (cdata.length !== 8) return Buffer.from([0x67, 0x00]);
-        if (!this.checkAdminKey(cdata)) return Buffer.from([0x69, 0x82]);
+        const fail = admin(cdata);
+        if (fail) return fail;
         this.generateRsa1024KeyPair();
         return Buffer.from([0x90, 0x00]);
       }
@@ -611,13 +665,6 @@ export class MockCardSimulator {
       default:
         return Buffer.from([0x6d, 0x00]);
     }
-  }
-
-  private checkPinAndDekUnlocked(): Buffer | null {
-    if (!this.pinInitialized) return Buffer.from([0x69, 0x85]);
-    if (this.pinTriesRemaining === 0) return Buffer.from([0x69, 0x83]);
-    if (!this.pinValidated || !this.sessionDek) return Buffer.from([0x69, 0x82]);
-    return null;
   }
 
   private validatePinFormat(pinBuf: Buffer): Buffer | null {

@@ -69,7 +69,7 @@ router.get('/', async (req, res, next) => {
             prisma_1.prisma.ticketPackage.findMany({ orderBy: { tier: 'asc' } }),
             isUser
                 ? Promise.resolve([])
-                : prisma_1.prisma.cardMember.findMany({ orderBy: { updatedAt: 'desc' }, take: 20 }),
+                : prisma_1.prisma.cardMember.findMany({ where: { publicKeyMod: null, slotId: null, cardId: { not: '' }, status: { gt: 0 } }, orderBy: { updatedAt: 'desc' }, take: 20 }),
             prisma_1.prisma.cardTransaction.findMany({
                 where: {
                     type: { in: ['GAME_TAP', 'GAME_DENIED'] },
@@ -126,8 +126,12 @@ router.post('/tap', async (req, res, next) => {
             const cardData = await card_service_1.cardService.readCardData(pin);
             const profile = cardData.profile;
             const pkg = packages.find((p) => p.tier === profile.tier) || packages[0];
+            const verifyDeniedTap = () => card_service_1.cardService.assertCardAuthenticRsa('GAME_TAP', {
+                cardId: profile.cardId, txCounter: profile.txCounter, gameId, amount: game.price
+            });
             const zoneAllowed = pkg.allowedZones.includes(game.zone) && profile.tier >= game.minTier;
             if (!zoneAllowed) {
+                await verifyDeniedTap();
                 const deniedTx = await prisma_1.prisma.cardTransaction.create({
                     data: {
                         cardId: profile.cardId,
@@ -155,6 +159,7 @@ router.post('/tap', async (req, res, next) => {
             const discount = pkg.discountPercent || 0;
             const chargedAmount = Math.round((game.price * (100 - discount)) / 100);
             if (profile.balance < chargedAmount) {
+                await verifyDeniedTap();
                 const lowTx = await prisma_1.prisma.cardTransaction.create({
                     data: {
                         cardId: profile.cardId,
@@ -234,6 +239,10 @@ router.post('/tap', async (req, res, next) => {
         const sampleMember = (sampleCardId
             ? await prisma_1.prisma.cardMember.findUnique({ where: { cardId: sampleCardId } })
             : null) || (await prisma_1.prisma.cardMember.findFirst());
+        if (sampleMember?.publicKeyMod || sampleMember?.slotId) {
+            res.status(403).json({ ok: false, message: 'Hãy cắm thẻ để xác thực RSA trước khi quẹt.' });
+            return;
+        }
         if (!sampleMember) {
             res.status(404).json({ ok: false, message: 'Chưa có hồ sơ khách hàng trong CSDL.' });
             return;

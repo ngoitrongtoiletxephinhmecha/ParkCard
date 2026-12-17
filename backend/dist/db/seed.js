@@ -2,7 +2,7 @@
 /**
  * seed.ts
  * Khởi tạo dữ liệu mẫu ban đầu cho CSDL SQLite (Prisma ORM) ở Giai đoạn 3:
- * - Tài khoản Admin mặc định (băm mật khẩu SHA-256 có Salt)
+ * - Tài khoản Admin mặc định (băm mật khẩu scrypt với salt riêng)
  * - 4 Gói vé phân quyền khu vực
  * - 6 Trò chơi giải trí cảm giác mạnh & công nghệ
  * - 5 Quà tặng tích điểm
@@ -13,17 +13,20 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.hashAdminPassword = hashAdminPassword;
+exports.verifyAdminPassword = verifyAdminPassword;
 exports.ensureDatabaseSeeded = ensureDatabaseSeeded;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const prisma_1 = require("./prisma");
 const cardCodec_1 = require("../smartcard/cardCodec");
-const rsaVerifier_1 = require("../smartcard/rsaVerifier");
-const pcscBridge_1 = require("../smartcard/pcscBridge");
 function hashAdminPassword(password) {
-    return node_crypto_1.default
-        .createHash('sha256')
-        .update(`parksmart-admin-salt::${password}`)
-        .digest('hex');
+    const salt = node_crypto_1.default.randomBytes(16);
+    return ['scrypt', salt.toString('hex'), node_crypto_1.default.scryptSync(password, salt, 64).toString('hex')].join('$');
+}
+function verifyAdminPassword(password, hash) {
+    if (!/^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/.test(hash))
+        return false;
+    const [, salt, digest] = hash.split('$');
+    return node_crypto_1.default.timingSafeEqual(node_crypto_1.default.scryptSync(password, Buffer.from(salt, 'hex'), 64), Buffer.from(digest, 'hex'));
 }
 async function ensureDatabaseSeeded() {
     // 1. Tài khoản Quản trị viên
@@ -32,6 +35,12 @@ async function ensureDatabaseSeeded() {
     const existingAdmin = await prisma_1.prisma.adminAccount.findUnique({
         where: { username: adminUser },
     });
+    if (existingAdmin && !existingAdmin.passwordHash.startsWith('scrypt$')) {
+        const legacy = node_crypto_1.default.createHash('sha256').update('parksmart-admin-salt::' + adminPass).digest('hex');
+        if (legacy === existingAdmin.passwordHash) {
+            await prisma_1.prisma.adminAccount.update({ where: { username: adminUser }, data: { passwordHash: hashAdminPassword(adminPass) } });
+        }
+    }
     if (!existingAdmin) {
         await prisma_1.prisma.adminAccount.create({
             data: {
@@ -276,20 +285,29 @@ async function ensureDatabaseSeeded() {
             ],
         });
     }
+    // Chuyển mã ba hồ sơ mẫu cũ, khóa ngoại được cập nhật theo ON UPDATE CASCADE.
+    for (const [oldId, cardId] of [['0001', '0001'], ['0042', '0002'], ['0099', '0003']]) {
+        const old = 'PK-2026-' + oldId;
+        const target = 'PK-20261216-' + cardId;
+        if (!await prisma_1.prisma.cardMember.findUnique({ where: { cardId: target } })) {
+            await prisma_1.prisma.cardMember.updateMany({ where: { cardId: old }, data: { cardId: target } });
+        }
+    }
+    const legacyMembers = await prisma_1.prisma.cardMember.findMany({ where: { slotId: { not: null } }, orderBy: { createdAt: 'asc' } });
+    for (const member of legacyMembers) {
+        if (!/^PK-\d{4}-\d{4}$/.test(member.cardId))
+            continue;
+        const day = new Date(+member.createdAt + 7 * 3600000).toISOString().slice(0, 10).replaceAll('-', '');
+        const prefix = 'PK-' + day + '-';
+        const last = await prisma_1.prisma.cardMember.findFirst({ where: { cardId: { startsWith: prefix } }, orderBy: { cardId: 'desc' } });
+        const seq = Number(last?.cardId.slice(-4) || 0) + 1;
+        await prisma_1.prisma.cardMember.update({ where: { id: member.id }, data: { cardId: prefix + String(seq).padStart(4, '0') } });
+    }
     // 5. Hồ sơ Thẻ Thành Viên Mẫu & Lịch sử giao dịch khởi điểm
     const memberCount = await prisma_1.prisma.cardMember.count();
     if (memberCount === 0) {
-        const initialKeys = pcscBridge_1.pcscBridge.getInitialDeckPublicKeys();
-        const key1 = initialKeys.find((k) => k.cardId === 'PK-2026-0001');
-        const key2 = initialKeys.find((k) => k.cardId === 'PK-2026-0042');
-        const fp1 = key1
-            ? (0, rsaVerifier_1.buildRsaPublicKeyFromCardComponents)(Buffer.from(key1.modulusHex, 'hex'), Buffer.from(key1.exponentHex, 'hex')).jwkInfo.fingerprintSha256
-            : null;
-        const fp2 = key2
-            ? (0, rsaVerifier_1.buildRsaPublicKeyFromCardComponents)(Buffer.from(key2.modulusHex, 'hex'), Buffer.from(key2.exponentHex, 'hex')).jwkInfo.fingerprintSha256
-            : null;
         const buf1 = (0, cardCodec_1.encodeCustomerData)({
-            cardId: 'PK-2026-0001',
+            cardId: 'PK-20261216-0001',
             fullName: 'Nguyễn Minh Anh',
             birthDate: '2003-08-15',
             phone: '0908123456',
@@ -307,7 +325,7 @@ async function ensureDatabaseSeeded() {
         });
         const crc1 = (0, cardCodec_1.computeCrc16)(buf1, 0, 126).toString(16).toUpperCase().padStart(4, '0');
         const buf2 = (0, cardCodec_1.encodeCustomerData)({
-            cardId: 'PK-2026-0042',
+            cardId: 'PK-20261216-0002',
             fullName: 'Trần Quốc Bảo',
             birthDate: '2002-04-10',
             phone: '0933445566',
@@ -326,7 +344,7 @@ async function ensureDatabaseSeeded() {
         const crc2 = (0, cardCodec_1.computeCrc16)(buf2, 0, 126).toString(16).toUpperCase().padStart(4, '0');
         await prisma_1.prisma.cardMember.create({
             data: {
-                cardId: 'PK-2026-0001',
+                cardId: 'PK-20261216-0001',
                 slotId: 'SLOT-01',
                 fullName: 'Nguyễn Minh Anh',
                 birthDate: '2003-08-15',
@@ -340,11 +358,7 @@ async function ensureDatabaseSeeded() {
                 gamesPlayed: 14,
                 expiryDate: '2027-12-31',
                 themeId: 3,
-                publicKeyMod: key1?.modulusHex || null,
-                publicKeyExp: key1?.exponentHex || null,
-                keyFingerprint: fp1,
                 keyWrapVersion: 1,
-                mockPinBackup: '123456',
                 txCounter: 1,
                 lastSyncedCrc: crc1,
                 customTagline: 'GOLD VIP MEMBER • FASTPASS PRIORITY',
@@ -352,7 +366,7 @@ async function ensureDatabaseSeeded() {
         });
         await prisma_1.prisma.cardMember.create({
             data: {
-                cardId: 'PK-2026-0042',
+                cardId: 'PK-20261216-0002',
                 slotId: 'SLOT-02',
                 fullName: 'Trần Quốc Bảo',
                 birthDate: '2002-04-10',
@@ -366,18 +380,14 @@ async function ensureDatabaseSeeded() {
                 gamesPlayed: 4,
                 expiryDate: '2027-06-30',
                 themeId: 1,
-                publicKeyMod: key2?.modulusHex || null,
-                publicKeyExp: key2?.exponentHex || null,
-                keyFingerprint: fp2,
                 keyWrapVersion: 1,
-                mockPinBackup: '111111',
                 txCounter: 1,
                 lastSyncedCrc: crc2,
             },
         });
         await prisma_1.prisma.cardMember.create({
             data: {
-                cardId: 'PK-2026-0099',
+                cardId: 'PK-20261216-0003',
                 fullName: 'Phạm Ngọc Khánh Vy',
                 birthDate: '2001-09-12',
                 phone: '0918889999',
@@ -390,14 +400,13 @@ async function ensureDatabaseSeeded() {
                 gamesPlayed: 29,
                 expiryDate: '2028-12-31',
                 themeId: 4,
-                mockPinBackup: '123456',
                 txCounter: 1,
             },
         });
         await prisma_1.prisma.cardTransaction.createMany({
             data: [
                 {
-                    cardId: 'PK-2026-0001',
+                    cardId: 'PK-20261216-0001',
                     memberName: 'Nguyễn Minh Anh',
                     tier: 3,
                     type: 'GAME_TAP',
@@ -416,7 +425,7 @@ async function ensureDatabaseSeeded() {
                     reason: 'Hợp lệ — Giảm 25% đặc quyền Gold VIP',
                 },
                 {
-                    cardId: 'PK-2026-0042',
+                    cardId: 'PK-20261216-0002',
                     memberName: 'Trần Quốc Bảo',
                     tier: 1,
                     type: 'GAME_DENIED',
@@ -438,7 +447,7 @@ async function ensureDatabaseSeeded() {
         });
         await prisma_1.prisma.gateLog.create({
             data: {
-                cardId: 'PK-2026-0001',
+                cardId: 'PK-20261216-0001',
                 memberName: 'Nguyễn Minh Anh',
                 tierName: cardCodec_1.TIER_LABELS[3],
                 gateId: 'G-MAIN-01',
@@ -450,7 +459,7 @@ async function ensureDatabaseSeeded() {
         });
         await prisma_1.prisma.rideBooking.create({
             data: {
-                cardId: 'PK-2026-0001',
+                cardId: 'PK-20261216-0001',
                 memberName: 'Nguyễn Minh Anh',
                 gameId: 'GAME-01',
                 gameName: 'Tàu Lượn Siêu Tốc Rồng Thép',

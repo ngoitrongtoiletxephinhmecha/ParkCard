@@ -1,3 +1,18 @@
+import crypto from 'node:crypto';
+import {
+  validateAmount,
+  validateProfile,
+  validateSecret,
+  today,
+  avatarBytes,
+  check,
+} from '../utils/validation';
+import {
+  BuiltApdu,
+  buildVerifyAdmin,
+  buildWriteAvatar,
+  buildReadAvatar,
+} from '../smartcard/apduBuilder';
 /**
  * card.service.ts
  * Tầng nghiệp vụ lõi Giai đoạn 3 (Mốc 3 — SQLite/Prisma + Đồng Bộ Giao Dịch Nguyên Tử 2 Pha):
@@ -52,15 +67,8 @@ import {
   verifyCardChallengeSignature,
 } from '../smartcard/rsaVerifier';
 import { pcscBridge } from '../smartcard/pcscBridge';
+import { normalizeFullName } from '../utils/cardValidator';
 import { CardDesignConfig, CardImageLayout } from './mockStore.service';
-import {
-  hashPinForHistory,
-  normalizeFullName,
-  parsePinHistoryHashes,
-  pushPreviousPinHash,
-  validateCardProfileInput,
-  validatePinFormat,
-} from '../utils/cardValidator';
 
 export class SmartCardError extends Error {
   public statusCode: number;
@@ -77,7 +85,7 @@ export class SmartCardError extends Error {
       triesRemaining?: number;
       isLocked?: boolean;
       rolledBack?: boolean;
-    }
+    },
   ) {
     super(message);
     this.statusCode = statusCode;
@@ -99,13 +107,15 @@ export interface IssueCardPayload {
   initialBalance?: number;
   expiryDate?: string;
   themeId?: number;
-  pin: string;
-  overwriteExisting?: boolean;
+  pin?: string;
+  avatar?: string;
   adminKey?: string;
   design?: Partial<CardDesignConfig>;
 }
 
 export interface AtomicMutationOptions {
+  personal?: boolean;
+  orderCode?: string;
   pinIfNeeded?: string;
   simulateDbFailure?: boolean;
   txType: string;
@@ -127,55 +137,165 @@ export class CardService {
    */
   public async initializeDeckFromDatabase(): Promise<void> {
     const members = await prisma.cardMember.findMany({
-      where: { slotId: { not: null } },
+      where: { slotId: { not: null }, status: { gt: 0 }, cardId: { not: '' } },
       orderBy: { slotId: 'asc' },
     });
 
-    const hydratedKeys = pcscBridge.hydrateDeckFromDbMembers(members);
-
-    // Ở chế độ Mock, cập nhật lại khóa RSA vừa khởi tạo của bộ mô phỏng khớp với bản ghi DB
-    if (pcscBridge.getMode() === 'mock') {
-      for (const hk of hydratedKeys) {
-        const { jwkInfo } = buildRsaPublicKeyFromCardComponents(
-          Buffer.from(hk.modulusHex, 'hex'),
-          Buffer.from(hk.exponentHex, 'hex')
-        );
-        await prisma.cardMember.update({
+    const chips = new Map((await prisma.mockChip.findMany()).map((chip) => [chip.cardId, chip.sealed]));
+    const hydratedKeys = pcscBridge.hydrateDeckFromDbMembers(
+      members.map((m) => ({
+        ...m,
+        sealed: chips.get(m.cardId),
+        legacyPin: chips.get('legacy:' + m.id),
+      })),
+    );
+    // Enrol simulated slots exactly once. Never trust keys obtained during insertion.
+    for (const hk of hydratedKeys) {
+      const { jwkInfo } = buildRsaPublicKeyFromCardComponents(
+        Buffer.from(hk.modulusHex, 'hex'),
+        Buffer.from(hk.exponentHex, 'hex'),
+      );
+      await prisma.$transaction(async (tx) => {
+        await pcscBridge.saveChip(hk.cardId, tx, pcscBridge.simulatorFor(hk.slotId));
+        const member = await tx.cardMember.update({
           where: { cardId: hk.cardId },
           data: {
             publicKeyMod: hk.modulusHex,
             publicKeyExp: hk.exponentHex,
             keyFingerprint: jwkInfo.fingerprintSha256,
+            mustChangePin: true,
           },
         });
-      }
-    } else {
-      const active = pcscBridge.getActiveSlotSummary();
-      if (active && !active.isBlank && active.pinTriesRemaining < 3) {
-        try {
-          await pcscBridge.insertSlot(active.slotId);
-          if (active.cardId) {
-            await this.registerCurrentCardPublicKey(active.cardId);
-          }
-        } catch {
-          // Ignore if JCIDE reader is not open at server boot
-        }
-      }
+        await tx.mockChip.deleteMany({ where: { cardId: 'legacy:' + member.id } });
+      });
     }
   }
 
-  private async generateNextCardIdFromDb(): Promise<string> {
-    const year = new Date().getFullYear();
-    const count = await prisma.cardMember.count();
-    let seq = count + 1;
-    // Đảm bảo mã thẻ sinh ra không bao giờ trùng trong CSDL
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      const candidate = `PK-${year}-${String(seq).padStart(4, '0')}`;
-      const exists = await prisma.cardMember.findUnique({ where: { cardId: candidate } });
-      if (!exists) return candidate;
-      seq++;
+  private async checkIdentity(identityNumber: string, cardId: string) {
+    const duplicate = await prisma.cardMember.findFirst({
+      where: { identityNumber, status: { not: 0 }, cardId: { not: cardId } },
+      select: { id: true },
+    });
+    if (duplicate) throw new SmartCardError('Số căn cước công dân đã được đăng ký cho một thẻ khác.', 409);
+  }
+
+  public async generateNextCardIdFromDb() {
+    const prefix = 'PK-' + today().replaceAll('-', '') + '-';
+    const last = await prisma.cardMember.findFirst({
+      where: { cardId: { startsWith: prefix } },
+      orderBy: { cardId: 'desc' },
+    });
+    const seq = Number(last?.cardId.slice(-4) || 0) + 1;
+    check(seq <= 9999, 'Đã hết số thứ tự phát hành hôm nay.');
+    return prefix + String(seq).padStart(4, '0');
+  }
+
+  private async run(cmd: BuiltApdu) {
+    const { data, status } = await pcscBridge.execute(cmd);
+    if (!status.ok) throw new SmartCardError(status.message, 403, status);
+    return data;
+  }
+
+  private async asAdmin<T>(action: () => Promise<T>) {
+    await this.run(buildVerifyAdmin(validateSecret(process.env.ADMIN_MASTER_KEY || '99999999', true)));
+    try {
+      return await action();
+    } finally {
+      await this.run(buildLogoutPin(true));
     }
+  }
+
+  public async activeId() {
+    const id = decodePublicPeek(await this.run(buildReadData(true))).cardId;
+    if (!id) throw new SmartCardError('Chưa có thẻ đã phát hành.', 409);
+    return id;
+  }
+
+  private hash(bytes: Buffer) {
+    return crypto.createHash('sha256').update(bytes).digest('hex');
+  }
+
+  private async writeAvatar(bytes: Buffer) {
+    const len = Buffer.alloc(2);
+    len.writeUInt16BE(bytes.length);
+    await this.run(buildWriteAvatar(0, 0, len));
+    const padded = Buffer.alloc(Math.ceil(bytes.length / 16) * 16);
+    bytes.copy(padded);
+    for (let i = 0; i < padded.length; i += 192) {
+      await this.run(buildWriteAvatar(1, i / 192, padded.subarray(i, i + 192)));
+    }
+    await this.run(buildWriteAvatar(2));
+  }
+
+  private async avatarInfo() {
+    const info = await this.run(buildReadAvatar(0));
+    check(info.length === 8, 'Sai định dạng thông tin ảnh.');
+    const length = info.readUInt16BE(),
+      padded = info.readUInt16BE(2),
+      chunks = info.readUInt16BE(6);
+    check(
+      length <= 6144 && padded === Math.ceil(length / 16) * 16 && chunks === Math.ceil(length / 192),
+      'Sai độ dài ảnh.',
+    );
+    return { length, padded, chunks };
+  }
+
+  public async readAvatar(admin = false) {
+    const read = async () => {
+      const cardId = await this.activeId();
+      const { length, padded, chunks } = await this.avatarInfo();
+      const parts: Buffer[] = [];
+      for (let i = 0; i < chunks; i++)
+        parts.push(await this.run(buildReadAvatar(1, i, Math.min(192, padded - i * 192))));
+      const data = Buffer.concat(parts).subarray(0, length);
+      const member = await prisma.cardMember.findUnique({ where: { cardId } });
+      return {
+        cardId,
+        length,
+        chunks,
+        avatar: length ? 'data:image/jpeg;base64,' + data.toString('base64') : null,
+        integrityOk: !!length && this.hash(data) === member?.avatarHash,
+      };
+    };
+    if (admin) {
+      await this.assertCardAuthenticRsa('AVATAR');
+      return this.asAdmin(read);
+    }
+    return read();
+  }
+
+  public async updateAvatar(value: string) {
+    const bytes = avatarBytes(value);
+    const { cardId } = await this.assertCardAuthenticRsa('AVATAR');
+    return this.asAdmin(async () => {
+      const old = await this.readAvatar();
+      try {
+        await this.writeAvatar(bytes);
+        await prisma.$transaction(async (tx) => {
+          await pcscBridge.saveChip(cardId, tx);
+          await tx.cardMember.update({ where: { cardId }, data: { avatarHash: this.hash(bytes) } });
+        });
+      } catch (error) {
+        if (old.avatar) await this.writeAvatar(avatarBytes(old.avatar));
+        throw error;
+      }
+      return this.readAvatar();
+    });
+  }
+
+  public async inspectAvatar() {
+    await this.assertCardAuthenticRsa('AVATAR');
+    return this.asAdmin(async () => {
+      const info = await this.avatarInfo();
+      const raw = info.length
+        ? await this.run(buildReadAvatar(2, 0, 16 + Math.min(192, info.padded)))
+        : Buffer.alloc(0);
+      return {
+        ...info,
+        avatarIv: toSpacedHex(raw.subarray(0, 16)),
+        ciphertextHex: toSpacedHex(raw.subarray(16)),
+      };
+    });
   }
 
   private parseImageLayout(rawJson?: string | null): CardImageLayout {
@@ -267,40 +387,6 @@ export class CardService {
   }
 
   /**
-   * Đồng bộ số lượt thử PIN còn lại vào cả Khay Thẻ Ảo trên RAM và bảng CardMember trong SQLite
-   */
-  private async persistPinTriesState(
-    triesRemaining: number,
-    explicitCardId?: string
-  ): Promise<void> {
-    const bounded = Math.max(0, Math.min(3, Math.round(triesRemaining)));
-    pcscBridge.syncActiveSlotState({ pinTriesRemaining: bounded });
-
-    let cardId = explicitCardId || pcscBridge.getActiveSlotSummary()?.cardId || '';
-    if (!cardId) {
-      try {
-        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
-        if (peek.status.ok) {
-          cardId = decodePublicPeek(peek.data).cardId;
-        }
-      } catch {
-        // Ignore peek error
-      }
-    }
-
-    if (cardId) {
-      try {
-        await prisma.cardMember.updateMany({
-          where: { cardId },
-          data: { pinTriesRemaining: bounded },
-        });
-      } catch {
-        // Ignore optional DB sync error
-      }
-    }
-  }
-
-  /**
    * Phát hành thẻ mới nguyên tử lên cả Thẻ thông minh (AES-128 + RSA-1024) và CSDL SQLite
    */
   public async issueCard(payload: IssueCardPayload) {
@@ -308,128 +394,59 @@ export class CardService {
     if (!statusSnap.cardPresent) {
       throw new SmartCardError(
         statusSnap.lastError || 'Không phát hiện thẻ trong đầu đọc để phát hành.',
-        400
+        400,
       );
     }
 
-    const pin = (payload.pin || '').trim();
-    const pinErr = validatePinFormat(pin, 'Mã PIN khởi tạo');
-    if (pinErr) {
-      throw new SmartCardError(pinErr, 400);
-    }
-
-    const profileErr = validateCardProfileInput(
-      {
-        cardId: payload.cardId,
-        fullName: payload.fullName,
-        birthDate: payload.birthDate,
-        phone: payload.phone,
-        identityNumber: payload.identityNumber,
-        expiryDate: payload.expiryDate || '2027-12-31',
-        initialBalance: payload.initialBalance ?? 0,
-        isNewIssue: true,
-      },
-      { requireAllFields: true }
+    const pin = '123456';
+    check(!payload.pin || payload.pin === pin, 'PIN phát hành phải là 123456.');
+    const adminKey = validateSecret(
+      payload.adminKey || process.env.ADMIN_MASTER_KEY || '99999999',
+      true,
     );
-    if (profileErr) {
-      throw new SmartCardError(profileErr, 400);
+    if (statusSnap.cardStatus?.pinInitialized) {
+      throw new SmartCardError('Hãy chọn phôi trắng. Cần xóa thẻ cũ trước khi phát hành lại.', 409);
     }
-
-    const alreadyHasPin = Boolean(statusSnap.cardStatus?.pinInitialized);
-    const adminKey = payload.adminKey || process.env.ADMIN_MASTER_KEY || '99999999';
-
-    if (alreadyHasPin && !payload.overwriteExisting) {
-      throw new SmartCardError(
-        'Thẻ đang cắm đã được phát hành trước đó. Hãy bấm "Lấy Phôi Thẻ Trắng Mới" hoặc bật tùy chọn Ghi đè.',
-        409
-      );
-    }
-
-    const activeSlotId = statusSnap.activeSlotId || null;
-    const cardId = (payload.cardId || '').trim() || (await this.generateNextCardIdFromDb());
-    const cleanCccd = (payload.identityNumber || '').trim();
-
-    if (cleanCccd) {
-      const dupCccd = await prisma.cardMember.findFirst({
-        where: {
-          identityNumber: cleanCccd,
-          status: { not: 0 },
-          cardId: { not: cardId },
-          ...(activeSlotId ? { OR: [{ slotId: null }, { slotId: { not: activeSlotId } }] } : {}),
-        },
-      });
-      if (dupCccd) {
-        throw new SmartCardError(
-          `Số căn cước công dân ${cleanCccd} đã được đăng ký cho thẻ ${dupCccd.cardId} (${dupCccd.fullName}).`,
-          409
-        );
-      }
-    }
-
-    const tier = ([1, 2, 3, 4].includes(Number(payload.tier)) ? Number(payload.tier) : 1) as CardTierCode;
-    const initialBalance = Math.max(0, Math.round(Number(payload.initialBalance || 0)));
+    const cardId = await this.generateNextCardIdFromDb();
+    check(!payload.cardId || payload.cardId === cardId, 'Mã dự kiến đã thay đổi. Vui lòng tải lại.');
+    const tier = payload.tier ?? 1;
+    const initialBalance = validateAmount(payload.initialBalance ?? 0, true);
     const bonusPoints = Math.floor(initialBalance / 10000);
-
-    // Pha 1: Cài PIN + Sinh khóa AES/RSA & Ghi 128-byte mã hóa xuống Thẻ
-    const setupRes = await pcscBridge.execute(
-      alreadyHasPin ? buildSetupPin(pin, adminKey) : buildSetupPin(pin)
-    );
-    if (!setupRes.status.ok) {
-      throw new SmartCardError(setupRes.status.message, 400, {
-        swHex: setupRes.status.swHex,
-      });
-    }
-
+    const avatar = payload.avatar ? avatarBytes(payload.avatar) : null;
+    check(typeof payload.fullName === 'string', 'Thiếu họ tên.');
     const customerProfile: CustomerCardData = {
       cardId,
       fullName: normalizeFullName(payload.fullName),
-      birthDate: payload.birthDate.trim(),
-      phone: payload.phone.trim(),
+      birthDate: payload.birthDate,
+      phone: payload.phone,
       balance: initialBalance,
       points: bonusPoints,
-      expiryDate: (payload.expiryDate || '2027-12-31').trim(),
+      expiryDate: payload.expiryDate || '',
       tier,
       status: 1,
-      themeId: payload.themeId || tier,
-      gender: ([0, 1, 2].includes(Number(payload.gender)) ? Number(payload.gender) : 0) as GenderCode,
+      themeId: payload.themeId ?? tier,
+      gender: payload.gender ?? 0,
       gamesPlayed: 0,
-      identityNumber: cleanCccd,
+      identityNumber: payload.identityNumber || '',
       keyVersion: 1,
       txCounter: 1,
     };
 
+    validateProfile(customerProfile);
+    await this.checkIdentity(customerProfile.identityNumber, cardId);
     const raw128 = encodeCustomerData(customerProfile);
     const crcHex = computeCrc16(raw128, 0, 126).toString(16).toUpperCase().padStart(4, '0');
 
-    const writeRes = await pcscBridge.execute(buildWriteData(raw128));
-    if (!writeRes.status.ok) {
-      throw new SmartCardError(writeRes.status.message, 400, {
-        swHex: writeRes.status.swHex,
-      });
-    }
-
-    pcscBridge.syncActiveSlotState({
-      pin,
-      raw128,
-      pinTriesRemaining: 3,
-      pinHistoryHashes: [],
-    });
-
-    // Đọc khóa công khai RSA-1024 từ chip thẻ
-    let modHex: string | null = null;
-    let expHex: string | null = null;
-    let fp: string | null = null;
+    await this.run(buildSetupPin(pin, adminKey));
+    const activeSlotId = pcscBridge.getMode() === 'mock' ? statusSnap.activeSlotId : null;
+    let fp: string;
     try {
+      await this.run(buildWriteData(raw128));
+      if (avatar) await this.writeAvatar(avatar);
       const pk = await this.getCardRsaPublicKey();
-      modHex = pk.modulusRawHex;
-      expHex = pk.exponentRawHex;
+      const modHex = pk.modulusRawHex,
+        expHex = pk.exponentRawHex;
       fp = pk.jwk.fingerprintSha256;
-    } catch {
-      // Dự phòng tương thích ngược
-    }
-
-    // Pha 2: Lưu nguyên tử vào SQLite qua Prisma Transaction
-    try {
       await prisma.$transaction(async (tx) => {
         if (activeSlotId) {
           // Giải phóng slotId cũ nếu phôi thẻ đó vừa được cấp đè sang mã thẻ mới
@@ -439,9 +456,9 @@ export class CardService {
           });
         }
 
-        await tx.cardMember.upsert({
-          where: { cardId },
-          create: {
+        if (activeSlotId) await pcscBridge.saveChip(cardId, tx);
+        await tx.cardMember.create({
+          data: {
             cardId,
             slotId: activeSlotId,
             fullName: customerProfile.fullName,
@@ -460,9 +477,7 @@ export class CardService {
             publicKeyExp: expHex,
             keyFingerprint: fp,
             keyWrapVersion: 1,
-            mockPinBackup: pin,
-            pinTriesRemaining: 3,
-            pinHistoryJson: '[]',
+            avatarHash: avatar ? this.hash(avatar) : null,
             txCounter: 1,
             lastSyncedCrc: crcHex,
             parkSubtitle: payload.design?.parkSubtitle || 'WONDERLAND RESORT & THEME PARK',
@@ -474,42 +489,7 @@ export class CardService {
             holoFinish: payload.design?.holoFinish ?? true,
             showAvatar: payload.design?.showAvatar ?? true,
             avatarDataUrl: payload.design?.avatarDataUrl ?? null,
-            avatarLayoutJson: payload.design?.imageLayout
-              ? JSON.stringify(payload.design.imageLayout)
-              : '{}',
-          },
-          update: {
-            slotId: activeSlotId,
-            fullName: customerProfile.fullName,
-            birthDate: customerProfile.birthDate,
-            phone: customerProfile.phone,
-            identityNumber: customerProfile.identityNumber,
-            gender: customerProfile.gender,
-            tier: customerProfile.tier,
-            status: 1,
-            balance: initialBalance,
-            points: bonusPoints,
-            gamesPlayed: 0,
-            expiryDate: customerProfile.expiryDate,
-            themeId: customerProfile.themeId,
-            publicKeyMod: modHex,
-            publicKeyExp: expHex,
-            keyFingerprint: fp,
-            keyWrapVersion: 1,
-            mockPinBackup: pin,
-            pinTriesRemaining: 3,
-            pinHistoryJson: '[]',
-            txCounter: 1,
-            lastSyncedCrc: crcHex,
-            ...(payload.design?.avatarDataUrl !== undefined
-              ? { avatarDataUrl: payload.design.avatarDataUrl }
-              : {}),
-            ...(payload.design?.showAvatar !== undefined
-              ? { showAvatar: payload.design.showAvatar }
-              : {}),
-            ...(payload.design?.imageLayout !== undefined
-              ? { avatarLayoutJson: JSON.stringify(payload.design.imageLayout) }
-              : {}),
+            avatarLayoutJson: JSON.stringify(payload.design?.imageLayout ?? {}),
           },
         });
 
@@ -533,15 +513,15 @@ export class CardService {
       });
     } catch (dbErr: any) {
       // Rollback bù trừ: Xóa trắng lại thẻ nếu ghi CSDL thất bại!
-      await pcscBridge.execute(buildClearCard(adminKey));
-      pcscBridge.syncActiveSlotState({ blank: true });
+      await this.run(buildClearCard(adminKey));
       throw new SmartCardError(
         `Lỗi ghi CSDL khi phát hành thẻ (${dbErr?.message}) -> Đã tự động xóa hoàn trả phôi thẻ về trạng thái trắng!`,
         500,
-        { rolledBack: true }
+        { rolledBack: true },
       );
     }
 
+    await this.run(buildLogoutPin());
     const dbMember = await prisma.cardMember.findUnique({ where: { cardId } });
     const decoded = decodeCustomerData(raw128);
     return {
@@ -554,7 +534,7 @@ export class CardService {
   }
 
   public async verifyPin(pin: string) {
-    const cleanPin = (pin || '').trim();
+    const cleanPin = validateSecret(pin);
     if (!/^\d{4,8}$/.test(cleanPin)) {
       throw new SmartCardError('Mã PIN phải gồm từ 4 đến 8 chữ số.', 400);
     }
@@ -563,21 +543,16 @@ export class CardService {
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
     const cardStatus = statusAfter.status.ok ? parseCardStatusBytes(statusAfter.data) : null;
 
-    const effectiveTries = res.status.ok
-      ? 3
-      : (res.status.triesRemaining ?? cardStatus?.pinTriesRemaining ?? 0);
-    await this.persistPinTriesState(effectiveTries);
-
     if (!res.status.ok) {
       throw new SmartCardError(res.status.message, 401, {
         swHex: res.status.swHex,
-        triesRemaining: effectiveTries,
-        isLocked: res.status.isLocked ?? (cardStatus?.pinLocked || effectiveTries === 0),
+        triesRemaining: res.status.triesRemaining ?? cardStatus?.pinTriesRemaining,
+        isLocked: res.status.isLocked ?? cardStatus?.pinLocked,
       });
     }
 
     let cardData = null;
-    if (cardStatus?.dataInitialized) {
+    if (cardStatus?.dataInitialized && !cardStatus.mustChangePin) {
       cardData = await this.readCardData();
     }
 
@@ -591,109 +566,28 @@ export class CardService {
   }
 
   public async changePin(oldPin: string, newPin: string) {
-    const cleanOld = (oldPin || '').trim();
-    const cleanNew = (newPin || '').trim();
-
-    const oldErr = validatePinFormat(cleanOld, 'Mã PIN hiện tại');
-    if (oldErr) throw new SmartCardError(oldErr, 400);
-    const newErr = validatePinFormat(cleanNew, 'Mã PIN mới');
-    if (newErr) throw new SmartCardError(newErr, 400);
-
-    if (cleanNew === cleanOld) {
-      throw new SmartCardError(
-        'Mã PIN mới không được trùng với mã PIN hiện tại.',
-        400,
-        { swHex: '6A89' }
-      );
+    const cleanOld = validateSecret(oldPin);
+    const cleanNew = validateSecret(newPin);
+    if (!/^\d{4,8}$/.test(cleanOld) || !/^\d{4,8}$/.test(cleanNew)) {
+      throw new SmartCardError('Mã PIN cũ và mã PIN mới đều phải gồm 4 đến 8 chữ số (0-9).', 400);
     }
 
-    // Tra cứu lịch sử 2 lần mã PIN gần nhất của thẻ đang cắm (kết hợp RAM Slot & SQLite)
-    let cardId = pcscBridge.getActiveSlotSummary()?.cardId || '';
-    if (!cardId) {
-      try {
-        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
-        if (peek.status.ok) {
-          cardId = decodePublicPeek(peek.data).cardId;
-        }
-      } catch {
-        // Ignore
-      }
-    }
-
-    const dbMember = cardId
-      ? await prisma.cardMember.findUnique({ where: { cardId } })
-      : null;
-    const slotHistory = pcscBridge.getActiveSlotPinHistory();
-    const dbHistory = parsePinHistoryHashes(dbMember?.pinHistoryJson);
-    const prevHashes = slotHistory.length >= dbHistory.length ? slotHistory : dbHistory;
-
-    if (prevHashes.includes(hashPinForHistory(cleanNew))) {
-      // Xác thực oldPin trước để nếu nhập sai oldPin vẫn trừ lượt thử đúng quy chuẩn bảo mật
-      const verifyOld = await pcscBridge.execute(buildVerifyPin(cleanOld));
-      if (!verifyOld.status.ok) {
-        const stErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-        const parsedErr = stErr.status.ok ? parseCardStatusBytes(stErr.data) : null;
-        const triesAfterErr = verifyOld.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
-        if (typeof triesAfterErr === 'number') {
-          await this.persistPinTriesState(triesAfterErr, cardId || undefined);
-        }
-        throw new SmartCardError(verifyOld.status.message, 400, {
-          swHex: verifyOld.status.swHex,
-          triesRemaining: triesAfterErr,
-          isLocked: verifyOld.status.isLocked ?? parsedErr?.pinLocked,
-        });
-      }
-      await this.persistPinTriesState(3, cardId || undefined);
-      throw new SmartCardError(
-        'Mã PIN mới không được trùng với 2 lần đổi PIN trước đó. Vui lòng chọn mã PIN khác.',
-        400,
-        { swHex: '6A89' }
-      );
-    }
-
+    await this.assertCardAuthenticRsa('PIN_CHANGE');
     const res = await pcscBridge.execute(buildChangePin(cleanOld, cleanNew));
     if (!res.status.ok) {
-      const statusErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-      const parsedErr = statusErr.status.ok ? parseCardStatusBytes(statusErr.data) : null;
-      const triesAfterErr = res.status.triesRemaining ?? parsedErr?.pinTriesRemaining;
-      if (typeof triesAfterErr === 'number' && res.status.swHex !== '6A89') {
-        await this.persistPinTriesState(triesAfterErr, cardId || undefined);
-      }
       throw new SmartCardError(res.status.message, 400, {
         swHex: res.status.swHex,
-        triesRemaining: triesAfterErr,
-        isLocked: res.status.isLocked ?? parsedErr?.pinLocked,
+        triesRemaining: res.status.triesRemaining,
+        isLocked: res.status.isLocked,
       });
     }
 
-    const nextHistory = pushPreviousPinHash(prevHashes, cleanOld);
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-    pcscBridge.syncActiveSlotState({
-      pin: cleanNew,
-      pinTriesRemaining: 3,
-      pinHistoryHashes: nextHistory,
-    });
 
-    // Đồng bộ keyWrapVersion, lịch sử 2 lần PIN cũ & khôi phục 3 lượt thử vào CSDL
-    try {
-      if (!cardId) {
-        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
-        cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
-      }
-      if (cardId) {
-        await prisma.cardMember.updateMany({
-          where: { cardId },
-          data: {
-            keyWrapVersion: { increment: 1 },
-            mockPinBackup: cleanNew,
-            pinTriesRemaining: 3,
-            pinHistoryJson: JSON.stringify(nextHistory),
-          },
-        });
-      }
-    } catch {
-      // Ignore optional metadata sync failure
-    }
+    await prisma.cardMember.update({
+      where: { cardId: await this.activeId() },
+      data: { keyWrapVersion: { increment: 1 }, mustChangePin: false },
+    });
 
     return {
       ok: true,
@@ -705,15 +599,16 @@ export class CardService {
   }
 
   public async unblockPinByAdmin(adminKey: string, newPin?: string) {
-    const cleanAdmin = (adminKey || '').trim();
+    const cleanAdmin = validateSecret(adminKey, true);
     if (cleanAdmin.length !== 8) {
       throw new SmartCardError('Khóa Admin Master PUK phải đúng 8 ký tự.', 400);
     }
-    const cleanNewPin = newPin ? newPin.trim() : undefined;
+    const cleanNewPin = newPin ? validateSecret(newPin) : undefined;
     if (cleanNewPin && !/^\d{4,8}$/.test(cleanNewPin)) {
       throw new SmartCardError('Mã PIN đặt lại phải gồm từ 4 đến 8 chữ số (0-9).', 400);
     }
 
+    await this.assertCardAuthenticRsa('UNBLOCK');
     const res = await pcscBridge.execute(buildUnblockPin(cleanAdmin, cleanNewPin));
     if (!res.status.ok) {
       throw new SmartCardError(res.status.message, 403, {
@@ -722,34 +617,12 @@ export class CardService {
     }
 
     const statusAfter = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-    pcscBridge.syncActiveSlotState({ pin: cleanNewPin, pinTriesRemaining: 3 });
-    await this.persistPinTriesState(3);
 
     if (cleanNewPin) {
-      try {
-        const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
-        const cardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
-        if (cardId) {
-          const existingMember = await prisma.cardMember.findUnique({ where: { cardId } });
-          const oldPin = existingMember?.mockPinBackup;
-          let nextHist = parsePinHistoryHashes(existingMember?.pinHistoryJson);
-          if (oldPin && oldPin !== cleanNewPin) {
-            nextHist = pushPreviousPinHash(nextHist, oldPin);
-          }
-          pcscBridge.syncActiveSlotState({ pinHistoryHashes: nextHist });
-          await prisma.cardMember.updateMany({
-            where: { cardId },
-            data: {
-              keyWrapVersion: { increment: 1 },
-              mockPinBackup: cleanNewPin,
-              pinTriesRemaining: 3,
-              pinHistoryJson: JSON.stringify(nextHist),
-            },
-          });
-        }
-      } catch {
-        // Ignore
-      }
+      await prisma.cardMember.update({
+        where: { cardId: await this.activeId() },
+        data: { keyWrapVersion: { increment: 1 }, mustChangePin: true },
+      });
     }
 
     return {
@@ -777,20 +650,14 @@ export class CardService {
    */
   public async readCardData(pinIfNeeded?: string) {
     if (pinIfNeeded) {
-      const verifyRes = await pcscBridge.execute(buildVerifyPin(pinIfNeeded.trim()));
+      const verifyRes = await pcscBridge.execute(buildVerifyPin(validateSecret(pinIfNeeded)));
       if (!verifyRes.status.ok) {
-        const stErr = await pcscBridge.execute(buildGetStatus(), { silentLog: true });
-        const parsedSt = stErr.status.ok ? parseCardStatusBytes(stErr.data) : null;
-        const effectiveTries =
-          verifyRes.status.triesRemaining ?? parsedSt?.pinTriesRemaining ?? 0;
-        await this.persistPinTriesState(effectiveTries);
         throw new SmartCardError(verifyRes.status.message, 401, {
           swHex: verifyRes.status.swHex,
-          triesRemaining: effectiveTries,
-          isLocked: verifyRes.status.isLocked ?? (parsedSt?.pinLocked || effectiveTries === 0),
+          triesRemaining: verifyRes.status.triesRemaining,
+          isLocked: verifyRes.status.isLocked,
         });
       }
-      await this.persistPinTriesState(3);
     }
 
     const readRes = await pcscBridge.execute(buildReadData(false));
@@ -802,6 +669,7 @@ export class CardService {
     }
 
     const profile = decodeCustomerData(readRes.data);
+    if (!profile.crcValid) throw new SmartCardError('Sai CRC của hồ sơ thẻ.', 409);
     const dbMember = profile.cardId
       ? await prisma.cardMember.findUnique({ where: { cardId: profile.cardId } })
       : null;
@@ -809,7 +677,7 @@ export class CardService {
     const design = this.mapDesignFromMember(
       profile.cardId || 'UNASSIGNED',
       profile.themeId || 1,
-      dbMember
+      dbMember,
     );
 
     return {
@@ -825,6 +693,8 @@ export class CardService {
             dbPoints: dbMember.points,
             dbTxCounter: dbMember.txCounter,
             inSync:
+              dbMember.tier === profile.tier &&
+              dbMember.status === profile.status &&
               dbMember.balance === profile.balance &&
               dbMember.points === profile.points &&
               dbMember.txCounter === profile.txCounter,
@@ -847,7 +717,7 @@ export class CardService {
     mutator: (current: CustomerCardData) => Partial<CustomerCardData> & {
       design?: Partial<CardDesignConfig>;
     },
-    options: AtomicMutationOptions
+    options: AtomicMutationOptions,
   ) {
     // Bước 0: Đọc ảnh chụp 128-byte gốc trước khi biến đổi để sẵn sàng Rollback nếu cần!
     const current = await this.readCardData(options.pinIfNeeded);
@@ -858,6 +728,11 @@ export class CardService {
       ? await prisma.cardMember.findUnique({ where: { cardId: prevProfile.cardId } })
       : null;
 
+    if (!current.dbSync.inSync || !prevProfile.crcValid)
+      throw new SmartCardError('Thẻ lệch dữ liệu SQLite hoặc sai CRC. Cần đối soát.', 409);
+    if (prevProfile.status === 2 && options.txType !== 'PROFILE_EDIT') {
+      throw new SmartCardError('Thẻ đang tạm ngưng.', 403);
+    }
     const computedChanges = mutator(prevProfile);
     const nextTxCounter = Math.max(prevProfile.txCounter || 0, dbExisting?.txCounter || 0) + 1;
 
@@ -870,165 +745,144 @@ export class CardService {
       txCounter: nextTxCounter,
     };
 
+    if (typeof computedChanges.fullName === 'string') merged.fullName = normalizeFullName(merged.fullName);
+    validateProfile(merged);
+    if (merged.identityNumber !== prevProfile.identityNumber)
+      await this.checkIdentity(merged.identityNumber, merged.cardId);
+    await this.assertCardAuthenticRsa(options.txType, {
+      cardId: prevProfile.cardId,
+      txCounter: prevProfile.txCounter,
+      delta: merged.balance - prevProfile.balance,
+      points: merged.points - prevProfile.points,
+      ref: options.orderCode || options.giftId || options.gameId,
+    });
     const rawAfter = encodeCustomerData(merged);
     const crcHex = computeCrc16(rawAfter, 0, 126).toString(16).toUpperCase().padStart(4, '0');
 
     // PHA 1: Ghi khối 128-byte mới xuống EEPROM Thẻ thông minh (mã hóa AES-128-CBC)
-    const writeRes = await pcscBridge.execute(buildWriteData(rawAfter));
-    if (!writeRes.status.ok) {
-      throw new SmartCardError(writeRes.status.message, 400, {
-        swHex: writeRes.status.swHex,
-      });
-    }
-    pcscBridge.syncActiveSlotState({ raw128: rawAfter });
-
-    // PHA 2: Commit ACID Transaction vào CSDL SQLite
-    try {
-      await prisma.$transaction(async (tx) => {
-        if (options.simulateDbFailure) {
-          throw new Error(
-            'MÔ PHỎNG SỰ CỐ CSDL (SIMULATED_DB_CRASH): Mất kết nối SQLite đột ngột ngay ở Pha 2 sau khi đã ghi thẻ!'
-          );
-        }
-
-        await tx.cardMember.upsert({
-          where: { cardId: merged.cardId },
-          create: {
-            cardId: merged.cardId,
-            fullName: merged.fullName,
-            birthDate: merged.birthDate,
-            phone: merged.phone,
-            identityNumber: merged.identityNumber,
-            gender: merged.gender,
-            tier: merged.tier,
-            status: merged.status,
-            balance: merged.balance,
-            points: merged.points,
-            gamesPlayed: merged.gamesPlayed,
-            expiryDate: merged.expiryDate,
-            themeId: merged.themeId,
-            txCounter: nextTxCounter,
-            lastSyncedCrc: crcHex,
-          },
-          update: {
-            fullName: merged.fullName,
-            birthDate: merged.birthDate,
-            phone: merged.phone,
-            identityNumber: merged.identityNumber,
-            gender: merged.gender,
-            tier: merged.tier,
-            status: merged.status,
-            balance: merged.balance,
-            points: merged.points,
-            gamesPlayed: merged.gamesPlayed,
-            expiryDate: merged.expiryDate,
-            themeId: merged.themeId,
-            txCounter: nextTxCounter,
-            lastSyncedCrc: crcHex,
-            ...(computedChanges.design
-              ? {
-                  ...(computedChanges.design.parkSubtitle !== undefined
-                    ? { parkSubtitle: computedChanges.design.parkSubtitle }
-                    : {}),
-                  ...(computedChanges.design.customTagline !== undefined
-                    ? { customTagline: computedChanges.design.customTagline }
-                    : {}),
-                  ...(computedChanges.design.patternStyle !== undefined
-                    ? { patternStyle: computedChanges.design.patternStyle }
-                    : {}),
-                  ...(computedChanges.design.showChip !== undefined
-                    ? { showChip: computedChanges.design.showChip }
-                    : {}),
-                  ...(computedChanges.design.showContactless !== undefined
-                    ? { showContactless: computedChanges.design.showContactless }
-                    : {}),
-                  ...(computedChanges.design.showQrBack !== undefined
-                    ? { showQrBack: computedChanges.design.showQrBack }
-                    : {}),
-                  ...(computedChanges.design.holoFinish !== undefined
-                    ? { holoFinish: computedChanges.design.holoFinish }
-                    : {}),
-                  ...(computedChanges.design.showAvatar !== undefined
-                    ? { showAvatar: computedChanges.design.showAvatar }
-                    : {}),
-                  ...(computedChanges.design.avatarDataUrl !== undefined
-                    ? { avatarDataUrl: computedChanges.design.avatarDataUrl }
-                    : {}),
-                  ...(computedChanges.design.imageLayout !== undefined
-                    ? { avatarLayoutJson: JSON.stringify(computedChanges.design.imageLayout) }
-                    : {}),
-                }
-              : {}),
-          },
+    const commit = async () => {
+      const writeRes = await pcscBridge.execute(buildWriteData(rawAfter, options.personal));
+      if (!writeRes.status.ok) {
+        throw new SmartCardError(writeRes.status.message, 400, {
+          swHex: writeRes.status.swHex,
         });
-
-        await tx.cardTransaction.create({
-          data: {
-            cardId: merged.cardId,
-            memberName: merged.fullName,
-            tier: merged.tier,
-            type: options.txType,
-            gameId: options.gameId,
-            gameName: options.gameName,
-            zone: options.zone,
-            giftId: options.giftId,
-            giftName: options.giftName,
-            originalPrice: options.originalPrice ?? 0,
-            amountDelta: options.amountDelta ?? merged.balance - prevProfile.balance,
-            balanceBefore: prevProfile.balance,
-            balanceAfter: merged.balance,
-            pointsDelta: options.pointsDelta ?? merged.points - prevProfile.points,
-            pointsAfter: merged.points,
-            cardTxCounter: nextTxCounter,
-            syncStatus: 'COMMITTED',
-            source: 'REAL_CARD',
-            reason: options.txReason,
-          },
-        });
-
-        if (options.extraDbOps) {
-          await options.extraDbOps(tx, merged);
-        }
-      });
-    } catch (dbErr: any) {
-      // ======================== BÙ TRỪ HOÀN TRẢ NGUYÊN TỬ (COMPENSATING ROLLBACK) ========================
-      // Ghi trả lại đúng 128-byte rawBefore xuống EEPROM Thẻ để Thẻ và CSDL không bao giờ bị lệch tiền!
-      const rollbackWrite = await pcscBridge.execute(buildWriteData(rawBefore));
-      if (rollbackWrite.status.ok) {
-        pcscBridge.syncActiveSlotState({ raw128: rawBefore });
       }
 
-      // Ghi nhận sự kiện kiểm toán ROLLED_BACK vào bảng lịch sử giao dịch
+      // PHA 2: Commit ACID Transaction vào CSDL SQLite
       try {
-        await prisma.cardTransaction.create({
-          data: {
-            cardId: prevProfile.cardId,
-            memberName: prevProfile.fullName,
-            tier: prevProfile.tier,
-            type: 'ATOMIC_ROLLBACK',
-            amountDelta: 0,
-            balanceBefore: prevProfile.balance,
-            balanceAfter: prevProfile.balance,
-            pointsDelta: 0,
-            pointsAfter: prevProfile.points,
-            cardTxCounter: prevProfile.txCounter,
-            syncStatus: 'ROLLED_BACK',
-            source: 'REAL_CARD',
-            reason: `Đã tự động ROLLBACK hoàn trả 128-byte trên Thẻ do lỗi CSDL: ${dbErr?.message}`,
-          },
-        });
-      } catch {
-        // Ignore audit write error if DB file itself is locked
-      }
+        await prisma.$transaction(async (tx) => {
+          if (options.simulateDbFailure) {
+            throw new Error(
+              'MÔ PHỎNG SỰ CỐ CSDL (SIMULATED_DB_CRASH): Mất kết nối SQLite đột ngột ngay ở Pha 2 sau khi đã ghi thẻ!',
+            );
+          }
 
-      throw new SmartCardError(
-        `Giao dịch CSDL gặp sự cố -> Hệ thống đã TỰ ĐỘNG ROLLBACK hoàn trả nguyên trạng số dư (${prevProfile.balance.toLocaleString(
-          'vi-VN'
-        )} ₫) và Tx#${prevProfile.txCounter} trên Thẻ thông minh! Chi tiết: ${dbErr?.message}`,
-        500,
-        { rolledBack: true }
-      );
-    }
+          if (pcscBridge.getMode() === 'mock') await pcscBridge.saveChip(merged.cardId, tx);
+          await tx.cardMember.update({
+            where: { cardId: merged.cardId, txCounter: prevProfile.txCounter },
+            data: {
+              fullName: merged.fullName,
+              birthDate: merged.birthDate,
+              phone: merged.phone,
+              identityNumber: merged.identityNumber,
+              gender: merged.gender,
+              tier: merged.tier,
+              status: merged.status,
+              balance: merged.balance,
+              points: merged.points,
+              gamesPlayed: merged.gamesPlayed,
+              expiryDate: merged.expiryDate,
+              themeId: merged.themeId,
+              txCounter: nextTxCounter,
+              lastSyncedCrc: crcHex,
+              ...(computedChanges.design
+                ? {
+                    parkSubtitle: computedChanges.design.parkSubtitle,
+                    customTagline: computedChanges.design.customTagline,
+                    patternStyle: computedChanges.design.patternStyle,
+                    showChip: computedChanges.design.showChip,
+                    showContactless: computedChanges.design.showContactless,
+                    showQrBack: computedChanges.design.showQrBack,
+                    holoFinish: computedChanges.design.holoFinish,
+                    showAvatar: computedChanges.design.showAvatar,
+                    avatarDataUrl: computedChanges.design.avatarDataUrl,
+                    avatarLayoutJson: computedChanges.design.imageLayout ? JSON.stringify(computedChanges.design.imageLayout) : undefined,
+                  }
+                : {}),
+            },
+          });
+
+          await tx.cardTransaction.create({
+            data: {
+              cardId: merged.cardId,
+              memberName: merged.fullName,
+              tier: merged.tier,
+              type: options.txType,
+              gameId: options.gameId,
+              gameName: options.gameName,
+              zone: options.zone,
+              giftId: options.giftId,
+              giftName: options.giftName,
+              originalPrice: options.originalPrice ?? 0,
+              amountDelta: options.amountDelta ?? merged.balance - prevProfile.balance,
+              balanceBefore: prevProfile.balance,
+              balanceAfter: merged.balance,
+              pointsDelta: options.pointsDelta ?? merged.points - prevProfile.points,
+              pointsAfter: merged.points,
+              cardTxCounter: nextTxCounter,
+              syncStatus: 'COMMITTED',
+              source: 'REAL_CARD',
+              reason: options.txReason,
+            },
+          });
+
+          if (options.extraDbOps) {
+            await options.extraDbOps(tx, merged);
+          }
+        });
+      } catch (dbErr: any) {
+        // ======================== BÙ TRỪ HOÀN TRẢ NGUYÊN TỬ (COMPENSATING ROLLBACK) ========================
+        // Ghi trả lại đúng 128-byte rawBefore xuống EEPROM Thẻ để Thẻ và CSDL không bao giờ bị lệch tiền!
+        const rollbackWrite = await pcscBridge.execute(buildWriteData(rawBefore, options.personal));
+        if (!rollbackWrite.status.ok)
+          throw new SmartCardError('Không hoàn tác được thẻ. Cần đối soát trước khi thử lại.', 500, {
+            rolledBack: false,
+          });
+
+        // Ghi nhận sự kiện kiểm toán ROLLED_BACK vào bảng lịch sử giao dịch
+        try {
+          await prisma.cardTransaction.create({
+            data: {
+              cardId: prevProfile.cardId,
+              memberName: prevProfile.fullName,
+              tier: prevProfile.tier,
+              type: 'ATOMIC_ROLLBACK',
+              amountDelta: 0,
+              balanceBefore: prevProfile.balance,
+              balanceAfter: prevProfile.balance,
+              pointsDelta: 0,
+              pointsAfter: prevProfile.points,
+              cardTxCounter: prevProfile.txCounter,
+              syncStatus: 'ROLLED_BACK',
+              source: 'REAL_CARD',
+              reason: `Đã tự động ROLLBACK hoàn trả 128-byte trên Thẻ do lỗi CSDL: ${dbErr?.message}`,
+            },
+          });
+        } catch {
+          // Ignore audit write error if DB file itself is locked
+        }
+
+        throw new SmartCardError(
+          `Giao dịch CSDL gặp sự cố -> Hệ thống đã TỰ ĐỘNG ROLLBACK hoàn trả nguyên trạng số dư (${prevProfile.balance.toLocaleString(
+            'vi-VN',
+          )} ₫) và Tx#${prevProfile.txCounter} trên Thẻ thông minh! Chi tiết: ${dbErr?.message}`,
+          500,
+          { rolledBack: true },
+        );
+      }
+    };
+    if (options.personal) await commit();
+    else await this.asAdmin(commit);
 
     const updatedDbMember = await prisma.cardMember.findUnique({
       where: { cardId: merged.cardId },
@@ -1051,62 +905,12 @@ export class CardService {
 
   public async updateCardProfile(
     updates: Partial<CustomerCardData> & { design?: Partial<CardDesignConfig> },
-    pinIfNeeded?: string
+    pinIfNeeded?: string,
+    personal = false,
   ) {
-    const validationErr = validateCardProfileInput(
-      {
-        fullName: updates.fullName,
-        birthDate: updates.birthDate,
-        phone: updates.phone,
-        identityNumber: updates.identityNumber,
-        expiryDate: updates.expiryDate,
-      },
-      { requireAllFields: false }
-    );
-    if (validationErr) {
-      throw new SmartCardError(validationErr, 400);
-    }
-
-    const current = await this.readCardData(pinIfNeeded);
-    const mergedBirth = (updates.birthDate ?? current.profile.birthDate).trim();
-    const mergedExpiry = (updates.expiryDate ?? current.profile.expiryDate).trim();
-    const crossDateErr = validateCardProfileInput(
-      { birthDate: mergedBirth, expiryDate: mergedExpiry },
-      { requireAllFields: false }
-    );
-    if (crossDateErr) {
-      throw new SmartCardError(crossDateErr, 400);
-    }
-
-    if (updates.identityNumber !== undefined) {
-      const cleanCccd = updates.identityNumber.trim();
-      const dupCccd = await prisma.cardMember.findFirst({
-        where: {
-          identityNumber: cleanCccd,
-          status: { not: 0 },
-          cardId: { not: current.profile.cardId },
-        },
-      });
-      if (dupCccd) {
-        throw new SmartCardError(
-          `Số căn cước công dân ${cleanCccd} đã được đăng ký cho thẻ ${dupCccd.cardId} (${dupCccd.fullName}).`,
-          409
-        );
-      }
-    }
-
-    const sanitizedUpdates: Partial<CustomerCardData> & { design?: Partial<CardDesignConfig> } = {
-      ...updates,
-      ...(updates.fullName !== undefined ? { fullName: normalizeFullName(updates.fullName) } : {}),
-      ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
-      ...(updates.identityNumber !== undefined
-        ? { identityNumber: updates.identityNumber.trim() }
-        : {}),
-      ...(updates.birthDate !== undefined ? { birthDate: updates.birthDate.trim() } : {}),
-      ...(updates.expiryDate !== undefined ? { expiryDate: updates.expiryDate.trim() } : {}),
-    };
-
-    return this.executeAtomicCardDbMutation(() => sanitizedUpdates, {
+    return this.executeAtomicCardDbMutation(() => updates, {
+      personal,
+      pinIfNeeded,
       txType: 'PROFILE_EDIT',
       txReason: 'Cập nhật hồ sơ khách hàng đồng bộ Thẻ <-> SQLite',
     });
@@ -1115,18 +919,20 @@ export class CardService {
   public async topUpBalance(
     amount: number,
     pinIfNeeded?: string,
-    simulateDbFailure: boolean = false
+    simulateDbFailure = false,
+    order?: {
+      orderCode: string;
+      cardId: string;
+      complete: NonNullable<AtomicMutationOptions['extraDbOps']>;
+    },
   ) {
-    const addAmount = Math.round(Number(amount || 0));
-    if (!Number.isFinite(addAmount) || addAmount < 10000) {
-      throw new SmartCardError('Số tiền nạp tối thiểu là 10.000 VNĐ.', 400);
-    }
-
+    const addAmount = validateAmount(amount);
     const packages = await prisma.ticketPackage.findMany();
     let bonusPoints = 0;
 
     const updated = await this.executeAtomicCardDbMutation(
       (curr) => {
+        if (order && order.cardId !== curr.cardId) throw new SmartCardError('Đơn thuộc thẻ khác.', 403);
         const pkg = packages.find((p) => p.tier === curr.tier);
         const multiplier = pkg?.pointsMultiplier ?? 1;
         bonusPoints = Math.round(Math.floor(addAmount / 10000) * 5 * multiplier);
@@ -1139,9 +945,11 @@ export class CardService {
         pinIfNeeded,
         simulateDbFailure,
         txType: 'TOPUP',
+        orderCode: order?.orderCode,
+        extraDbOps: order?.complete,
         txReason: `Nạp ví +${addAmount.toLocaleString('vi-VN')} ₫ (Đồng bộ nguyên tử Thẻ & CSDL)`,
         amountDelta: addAmount,
-      }
+      },
     );
 
     return {
@@ -1164,9 +972,9 @@ export class CardService {
       cardId: card.profile.cardId,
       inSync: Boolean(
         dbMember &&
-          dbMember.balance === card.profile.balance &&
-          dbMember.points === card.profile.points &&
-          dbMember.txCounter === card.profile.txCounter
+        dbMember.balance === card.profile.balance &&
+        dbMember.points === card.profile.points &&
+        dbMember.txCounter === card.profile.txCounter,
       ),
       cardSide: {
         balance: card.profile.balance,
@@ -1199,11 +1007,9 @@ export class CardService {
           showContactless: design.showContactless ?? existing.showContactless,
           showQrBack: design.showQrBack ?? existing.showQrBack,
           holoFinish: design.holoFinish ?? existing.holoFinish,
-          showAvatar: design.showAvatar ?? existing.showAvatar,
-          ...(design.avatarDataUrl !== undefined ? { avatarDataUrl: design.avatarDataUrl } : {}),
-          ...(design.imageLayout !== undefined
-            ? { avatarLayoutJson: JSON.stringify(design.imageLayout) }
-            : {}),
+          showAvatar: design.showAvatar,
+          avatarDataUrl: design.avatarDataUrl,
+          avatarLayoutJson: design.imageLayout ? JSON.stringify(design.imageLayout) : undefined,
         },
       });
       return this.mapDesignFromMember(cardId, updated.themeId, updated);
@@ -1212,7 +1018,7 @@ export class CardService {
   }
 
   public async factoryReset(adminKey: string) {
-    const cleanAdmin = (adminKey || '').trim();
+    const cleanAdmin = validateSecret(adminKey, true);
     if (cleanAdmin.length !== 8) {
       throw new SmartCardError('Khóa Admin Master PUK phải đúng 8 ký tự.', 400);
     }
@@ -1220,16 +1026,26 @@ export class CardService {
     const peek = await pcscBridge.execute(buildReadData(true), { silentLog: true });
     const oldCardId = peek.status.ok ? decodePublicPeek(peek.data).cardId : '';
 
+    if (oldCardId) await this.assertCardAuthenticRsa('RESET');
     const res = await pcscBridge.execute(buildClearCard(cleanAdmin));
     if (!res.status.ok) {
       throw new SmartCardError(res.status.message, 403, { swHex: res.status.swHex });
     }
-    pcscBridge.syncActiveSlotState({ blank: true });
 
     if (oldCardId) {
-      await prisma.cardMember.updateMany({
-        where: { cardId: oldCardId },
-        data: { status: 0, slotId: null },
+      await prisma.$transaction(async (tx) => {
+        await tx.cardMember.updateMany({
+          where: { cardId: oldCardId },
+          data: {
+            status: 0,
+            slotId: null,
+            avatarHash: null,
+            publicKeyMod: null,
+            publicKeyExp: null,
+            keyFingerprint: null,
+          },
+        });
+        await tx.mockChip.deleteMany({ where: { cardId: oldCardId } });
       });
     }
 
@@ -1244,7 +1060,8 @@ export class CardService {
   // ======================== NGHIỆP VỤ MẬT MÃ HỌC GIAI ĐOẠN 2 + LƯU KHÓA TRONG SQLITE ========================
 
   public async inspectEepromCipher(): Promise<ParsedCiphertextDump> {
-    const res = await pcscBridge.execute(buildReadCiphertext());
+    await this.assertCardAuthenticRsa('INSPECT');
+    const res = await this.asAdmin(() => pcscBridge.execute(buildReadCiphertext()));
     if (!res.status.ok) {
       throw new SmartCardError(res.status.message, 400, { swHex: res.status.swHex });
     }
@@ -1266,9 +1083,7 @@ export class CardService {
     const peekRes = await pcscBridge.execute(buildReadData(true), { silentLog: true });
     const cardId = peekRes.status.ok ? decodePublicPeek(peekRes.data).cardId : '';
 
-    const dbMember = cardId
-      ? await prisma.cardMember.findUnique({ where: { cardId } })
-      : null;
+    const dbMember = cardId ? await prisma.cardMember.findUnique({ where: { cardId } }) : null;
 
     const modRawHex = modRes.data.toString('hex').toUpperCase();
     const expRawHex = expRes.data.toString('hex').toUpperCase();
@@ -1289,9 +1104,12 @@ export class CardService {
   /**
    * Lưu khóa công khai RSA-1024 của thẻ đang cắm vào bảng CardMember trong SQLite
    */
-  public async registerCurrentCardPublicKey(explicitCardId?: string) {
+  public async registerCurrentCardPublicKey(explicitCardId?: string, rotated = false) {
     const pk = await this.getCardRsaPublicKey();
     const cardId = explicitCardId || pk.cardId;
+    if (!cardId || cardId !== pk.cardId) throw new SmartCardError('Sai mã thẻ.', 403);
+    if (!rotated && !pk.isRegisteredInBackend)
+      throw new SmartCardError('Chỉ đăng ký khóa khi phát hành hoặc đổi khóa đã xác thực.', 403);
     if (cardId) {
       await prisma.cardMember.updateMany({
         where: { cardId },
@@ -1310,23 +1128,56 @@ export class CardService {
   }
 
   public async regenerateCardRsaKeyPair(adminKey: string) {
-    const cleanAdmin = (adminKey || '').trim();
+    const cleanAdmin = validateSecret(adminKey, true);
     if (cleanAdmin.length !== 8) {
       throw new SmartCardError('Khóa Admin Master PUK phải đúng 8 ký tự.', 400);
     }
+    await this.assertCardAuthenticRsa('ROTATE');
     const genRes = await pcscBridge.execute(buildGenRsaKeyPair(cleanAdmin));
     if (!genRes.status.ok) {
       throw new SmartCardError(genRes.status.message, 403, { swHex: genRes.status.swHex });
     }
-    return this.registerCurrentCardPublicKey();
+    await this.run(buildLogoutPin(true));
+    return this.registerCurrentCardPublicKey(undefined, true);
+  }
+
+  public async assertCardAuthenticRsa(checkpoint: string, context?: Record<string, unknown>) {
+    const cardId = await this.activeId();
+    try {
+      const report = await this.verifyCardAuthenticityRsa({ checkpoint, context });
+      if (
+        !report.authentic ||
+        report.cardId !== cardId ||
+        (context?.cardId && context.cardId !== cardId)
+      ) {
+        throw new SmartCardError('Xác thực RSA thất bại.', 403);
+      }
+      pcscBridge.recordCheck(cardId, checkpoint, true);
+      return report;
+    } catch {
+      pcscBridge.recordCheck(cardId, checkpoint, false);
+      throw new SmartCardError('Từ chối thẻ. Chữ ký RSA hoặc khóa đã đăng ký không khớp.', 403);
+    }
   }
 
   public async verifyCardAuthenticityRsa(options?: {
+    checkpoint?: string;
+    context?: Record<string, unknown>;
     simulateTamper?: boolean;
   }): Promise<RsaChallengeVerificationReport> {
     const t0 = performance.now();
     const pk = await this.getCardRsaPublicKey();
-    const challenge = generateChallenge(16);
+    const dbMember = await prisma.cardMember.findUnique({ where: { cardId: pk.cardId } });
+    if (!dbMember?.publicKeyMod || !dbMember.publicKeyExp || !dbMember.status)
+      throw new SmartCardError('Thẻ chưa đăng ký khóa RSA.', 403);
+    const nonce = generateChallenge(16);
+    const challenge = options?.context
+      ? crypto
+          .createHash('sha256')
+          .update(nonce)
+          .update(JSON.stringify([pk.cardId, options.checkpoint, options.context]))
+          .digest()
+      : nonce;
 
     const loadRes = await pcscBridge.execute(buildSignChallengeLoad(challenge));
     if (!loadRes.status.ok) {
@@ -1347,22 +1198,15 @@ export class CardService {
     const { valid: signatureValid, jwkInfo } = verifyCardChallengeSignature(
       challenge,
       signatureBuf,
-      pk.modulusBytes,
-      pk.exponentBytes
+      Buffer.from(dbMember.publicKeyMod, 'hex'),
+      Buffer.from(dbMember.publicKeyExp, 'hex'),
     );
-
-    const cardId = pk.cardId || 'UNASSIGNED';
-    const dbMember =
-      cardId !== 'UNASSIGNED'
-        ? await prisma.cardMember.findUnique({ where: { cardId } })
-        : null;
-
-    let registryStatus: 'MATCHED' | 'MISMATCHED' | 'UNREGISTERED' = 'UNREGISTERED';
-    if (dbMember?.publicKeyMod) {
-      registryStatus = dbMember.publicKeyMod === pk.modulusRawHex ? 'MATCHED' : 'MISMATCHED';
-    }
-
-    const authentic = signatureValid && registryStatus !== 'MISMATCHED';
+    const cardId = pk.cardId;
+    const registryStatus =
+      dbMember.publicKeyMod === pk.modulusRawHex && dbMember.publicKeyExp === pk.exponentRawHex
+        ? 'MATCHED'
+        : 'MISMATCHED';
+    const authentic = signatureValid && registryStatus === 'MATCHED';
     const elapsedMs = Math.round((performance.now() - t0) * 100) / 100;
 
     let verdictMessage = '';

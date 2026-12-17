@@ -7,7 +7,7 @@ import { Button, Dot, Tabs, TabItem } from '../ui';
 
 const QUICK_APDUS = [
   { label: 'SELECT applet', hex: '00 A4 04 00 06 11 22 33 44 55 01' },
-  { label: 'GET_STATUS 0x10', hex: '80 10 00 00 0A' },
+  { label: 'GET_STATUS 0x10', hex: '80 10 00 00 0E' },
   { label: 'READ_CIPHER 0x36', hex: '80 36 00 00 A2' },
   { label: 'GET_RSA_MOD 0x40', hex: '80 40 00 00 80' },
   { label: 'VERIFY PIN 123456', hex: '80 22 00 00 06 31 32 33 34 35 36' },
@@ -24,7 +24,7 @@ export const ApduLogDrawer: React.FC = () => {
     refreshReaderAndLogs,
     notify,
   } = useCardContext();
-  const [rawHex, setRawHex] = useState('80 10 00 00 08');
+  const [rawHex, setRawHex] = useState('80 10 00 00 0E');
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
@@ -111,7 +111,7 @@ export const ApduLogDrawer: React.FC = () => {
                   type="text"
                   value={rawHex}
                   onChange={(e) => setRawHex(e.target.value)}
-                  placeholder="80 10 00 00 08"
+                  placeholder="80 10 00 00 0E"
                   spellCheck={false}
                   className="field-input font-mono flex-1"
                 />

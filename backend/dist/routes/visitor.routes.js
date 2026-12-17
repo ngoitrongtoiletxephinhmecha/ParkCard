@@ -38,7 +38,7 @@ router.get('/overview', async (req, res, next) => {
             prisma_1.prisma.gameAttraction.findMany({ orderBy: { id: 'asc' } }),
             isUser
                 ? Promise.resolve([])
-                : prisma_1.prisma.cardMember.findMany({ orderBy: { updatedAt: 'desc' }, take: 20 }),
+                : prisma_1.prisma.cardMember.findMany({ where: { publicKeyMod: null, slotId: null, cardId: { not: '' }, status: { gt: 0 } }, orderBy: { updatedAt: 'desc' }, take: 20 }),
         ]);
         res.json({
             ok: true,
@@ -155,7 +155,7 @@ router.post('/checkin', async (req, res, next) => {
         const member = (sampleCardId
             ? await prisma_1.prisma.cardMember.findUnique({ where: { cardId: sampleCardId } })
             : null) || (await prisma_1.prisma.cardMember.findFirst());
-        const cardId = member?.cardId || 'PK-2026-0001';
+        const cardId = member?.cardId || 'PK-20261216-0001';
         const memberName = member?.fullName || 'Nguyễn Minh Anh';
         const tierName = cardCodec_1.TIER_LABELS[(member?.tier || 3)];
         const gLog = await prisma_1.prisma.$transaction(async (tx) => {
@@ -197,8 +197,8 @@ router.post('/bookings', async (req, res, next) => {
         const isUser = req.auth?.role === 'USER';
         const { gameId, slotTime, fastPass = false } = req.body || {};
         const cardId = isUser
-            ? req.auth?.cardId || 'PK-2026-0001'
-            : req.body?.cardId || 'PK-2026-0001';
+            ? req.auth?.cardId || 'PK-20261216-0001'
+            : req.body?.cardId || 'PK-20261216-0001';
         const memberName = isUser
             ? req.auth?.displayName || 'Du Khách'
             : req.body?.memberName || 'Nguyễn Minh Anh';
@@ -280,6 +280,9 @@ router.post('/redeem', async (req, res, next) => {
         if (useConnectedCard) {
             const card = await card_service_1.cardService.readCardData(pin);
             if (card.profile.points < gift.pointsCost) {
+                await card_service_1.cardService.assertCardAuthenticRsa('REDEEM_GIFT', {
+                    cardId: card.profile.cardId, txCounter: card.profile.txCounter, giftId, points: gift.pointsCost,
+                });
                 res.status(400).json({
                     ok: false,
                     message: `Điểm tích lũy trên thẻ không đủ (Cần ${gift.pointsCost} điểm, hiện có ${card.profile.points} điểm).`,
@@ -321,6 +324,10 @@ router.post('/redeem', async (req, res, next) => {
         const member = (sampleCardId
             ? await prisma_1.prisma.cardMember.findUnique({ where: { cardId: sampleCardId } })
             : null) || (await prisma_1.prisma.cardMember.findFirst());
+        if (member?.publicKeyMod || member?.slotId) {
+            res.status(403).json({ ok: false, message: 'Hãy cắm thẻ để xác thực RSA trước khi đổi quà.' });
+            return;
+        }
         if (!member || member.points < gift.pointsCost) {
             res.status(400).json({
                 ok: false,

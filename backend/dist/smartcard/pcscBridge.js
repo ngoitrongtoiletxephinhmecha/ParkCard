@@ -1,16 +1,19 @@
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.pcscBridge = exports.PcscBridge = void 0;
+const node_crypto_1 = require("node:crypto");
+const node_fs_1 = require("node:fs");
+const node_path_1 = require("node:path");
+const prisma_1 = require("../db/prisma");
 /**
  * pcscBridge.ts
  * Cầu nối giao tiếp thẻ thông minh qua chuẩn Windows PC/SC (tự động ưu tiên đầu đọc JAVACOS của JCIDE)
  * kết hợp chế độ dự phòng CARD_MODE=mock, Khay Nhiều Thẻ Ảo (Multi-Card Slot Deck)
  * và hàng đợi tuần tự (Sequential APDU Mutex Queue).
  */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.pcscBridge = exports.PcscBridge = void 0;
 const apduBuilder_1 = require("./apduBuilder");
 const cardCodec_1 = require("./cardCodec");
 const mockCardSimulator_1 = require("./mockCardSimulator");
-const cardValidator_1 = require("../utils/cardValidator");
 // Hằng số chuẩn Microsoft WinSCard API (winscard.h)
 const SCARD_S_SUCCESS = 0x00000000;
 const SCARD_SCOPE_SYSTEM = 0x00000002;
@@ -297,9 +300,38 @@ class WinSCardNativeDriver {
 }
 /**
  * Cầu nối thống nhất quản lý Khay Nhiều Thẻ Ảo (Multi-Card Deck), hàng đợi APDU tuần tự
- * và đồng bộ nạp đổi phôi thẻ trên cả Mock Mode lẫn JCIDE PC/SC!
+ * và truy cập PC/SC độc lập với trạng thái của khay mock.
  */
 class PcscBridge {
+    checks = [];
+    sealKey;
+    recordCheck(cardId, checkpoint, valid) {
+        this.checks = [{ cardId, checkpoint, valid, at: new Date().toISOString() },
+            ...this.checks.filter(c => c.cardId !== cardId || c.checkpoint !== checkpoint)].slice(0, 60);
+    }
+    getSealKey() {
+        if (!this.sealKey) {
+            const file = (0, node_path_1.resolve)(__dirname, '../..', process.env.MOCK_KEY_FILE || 'prisma/mock.key');
+            if (!(0, node_fs_1.existsSync)(file))
+                (0, node_fs_1.writeFileSync)(file, (0, node_crypto_1.randomBytes)(32), { mode: 0o600, flag: 'wx' });
+            this.sealKey = (0, node_fs_1.readFileSync)(file);
+            if (this.sealKey.length !== 32)
+                throw new Error("Khóa mock không hợp lệ.");
+        }
+        return this.sealKey;
+    }
+    legacyPin(id, data) {
+        const decipher = (0, node_crypto_1.createDecipheriv)('aes-256-gcm', this.getSealKey(), data.subarray(0, 12));
+        decipher.setAAD(Buffer.from('legacy:' + id));
+        decipher.setAuthTag(data.subarray(-16));
+        return Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString('ascii');
+    }
+    async saveChip(cardId, tx = prisma_1.prisma, sim = this.getActiveMockSlot()?.simulator) {
+        if (!sim || !cardId || (this.mode !== 'mock' && tx === prisma_1.prisma))
+            return;
+        const sealed = new Uint8Array(sim.seal(this.getSealKey(), cardId));
+        await tx.mockChip.upsert({ where: { cardId }, create: { cardId, sealed }, update: { sealed } });
+    }
     mode;
     winSCard;
     adminMasterKey;
@@ -307,7 +339,6 @@ class PcscBridge {
     activeSlotId = 'SLOT-01';
     nextSlotSeq = 4;
     appletSelected = false;
-    swappingSlot = false;
     apduLogs = [];
     logCounter = 1;
     queue = Promise.resolve();
@@ -325,7 +356,7 @@ class PcscBridge {
                     slotIndex: 1,
                     pin: '123456',
                     profile: {
-                        cardId: 'PK-2026-0001',
+                        cardId: 'PK-20261216-0001',
                         fullName: 'Nguyễn Minh Anh',
                         birthDate: '2003-08-15',
                         phone: '0908123456',
@@ -348,9 +379,9 @@ class PcscBridge {
                 label: 'Thẻ #2 (Standard Mẫu)',
                 simulator: new mockCardSimulator_1.MockCardSimulator(this.adminMasterKey, {
                     slotIndex: 2,
-                    pin: '111111',
+                    pin: '123456',
                     profile: {
-                        cardId: 'PK-2026-0042',
+                        cardId: 'PK-20261216-0002',
                         fullName: 'Trần Quốc Bảo',
                         birthDate: '2002-04-10',
                         phone: '0933445566',
@@ -383,6 +414,8 @@ class PcscBridge {
     }
     setMode(newMode) {
         if (this.mode !== newMode) {
+            this.getActiveMockSlot()?.simulator.resetSession();
+            this.winSCard.disconnectCard();
             this.mode = newMode;
             this.appletSelected = false;
         }
@@ -391,18 +424,6 @@ class PcscBridge {
         if (!this.activeSlotId)
             return null;
         return this.cardDeck.find((s) => s.slotId === this.activeSlotId) || null;
-    }
-    getActiveSlotSummary() {
-        const slot = this.getActiveMockSlot();
-        if (!slot)
-            return null;
-        return slot.simulator.toSummary(slot.slotId, slot.label, true);
-    }
-    getActiveSlotPinHistory() {
-        const slot = this.getActiveMockSlot();
-        if (!slot)
-            return [];
-        return slot.simulator.getPinHistoryHashes();
     }
     /**
      * Trả về danh sách tất cả các thẻ trong Khay Thẻ Ảo
@@ -445,7 +466,8 @@ class PcscBridge {
             }
             const sim = new mockCardSimulator_1.MockCardSimulator(this.adminMasterKey, {
                 slotIndex: rebuilt.length + 1,
-                pin: m.mockPinBackup || '123456',
+                blank: !!m.sealed,
+                pin: m.legacyPin ? this.legacyPin(m.id, m.legacyPin) : '123456',
                 profile: {
                     cardId: m.cardId,
                     fullName: m.fullName,
@@ -464,13 +486,15 @@ class PcscBridge {
                     txCounter: m.txCounter || 1,
                 },
             });
-            if (typeof m.pinTriesRemaining === 'number') {
-                sim.syncFromRealCardState({
-                    pinTriesRemaining: Math.max(0, Math.min(3, m.pinTriesRemaining)),
-                });
-            }
-            if (m.pinHistoryJson) {
-                sim.setPinHistoryHashes((0, cardValidator_1.parsePinHistoryHashes)(m.pinHistoryJson));
+            if (!m.sealed)
+                sim.importPinState(m.pinTriesRemaining, m.pinHistoryJson);
+            if (m.sealed) {
+                try {
+                    sim.restore(this.getSealKey(), m.cardId, Buffer.from(m.sealed));
+                }
+                catch {
+                    throw new Error('Không mở được thẻ mock. Hãy khôi phục đúng MOCK_KEY_FILE của SQLite.');
+                }
             }
             rebuilt.push({
                 slotId: m.slotId,
@@ -478,7 +502,7 @@ class PcscBridge {
                 simulator: sim,
             });
             const pk = sim.getPublicKeyComponents();
-            if (pk) {
+            if (pk && !m.sealed) {
                 generatedKeys.push({
                     cardId: m.cardId,
                     slotId: m.slotId,
@@ -508,24 +532,8 @@ class PcscBridge {
         }
         return generatedKeys;
     }
-    /**
-     * Đồng bộ trạng thái thẻ thật JCIDE ngược vào slot đang active trong Khay Thẻ
-     */
-    syncActiveSlotState(opts) {
-        let slot = this.getActiveMockSlot();
-        if (!slot && this.cardDeck.length > 0) {
-            this.activeSlotId = this.cardDeck[0].slotId;
-            slot = this.cardDeck[0];
-        }
-        if (!slot)
-            return;
-        if (this.mode !== 'pcsc') {
-            if (opts.pinHistoryHashes !== undefined) {
-                slot.simulator.setPinHistoryHashes(opts.pinHistoryHashes);
-            }
-            return;
-        }
-        slot.simulator.syncFromRealCardState(opts);
+    simulatorFor(slotId) {
+        return this.cardDeck.find(s => s.slotId === slotId)?.simulator;
     }
     /**
      * Thêm 1 phôi thẻ trắng mới tinh vào Khay Thẻ và tùy chọn đút ngay vào đầu đọc!
@@ -549,15 +557,13 @@ class PcscBridge {
         return newSlot.simulator.toSummary(slotId, label, this.activeSlotId === slotId);
     }
     /**
-     * Rút thẻ cũ ra và đút phôi thẻ `slotId` vào đầu đọc (Hỗ trợ cả Mock & nạp đổi xuống JCIDE PC/SC!)
+     * Rút thẻ cũ ra và đút phôi thẻ `slotId` vào đầu đọc trong khay mock.
      */
     async insertSlot(slotId) {
         const target = this.cardDeck.find((s) => s.slotId === slotId);
         if (!target) {
             throw new Error(`Không tìm thấy phôi thẻ ${slotId} trong khay.`);
         }
-        const summaryBeforeSwap = target.simulator.toSummary(target.slotId, target.label, true);
-        const savedTries = summaryBeforeSwap.pinInitialized ? summaryBeforeSwap.pinTriesRemaining : 3;
         const previous = this.getActiveMockSlot();
         if (previous) {
             previous.simulator.resetSession();
@@ -565,46 +571,10 @@ class PcscBridge {
         target.simulator.resetSession();
         this.activeSlotId = slotId;
         this.appletSelected = false;
-        let syncedToJcide = false;
-        // Nếu đang ở chế độ PC/SC và JCIDE đang chạy, nạp luôn dữ liệu & trạng thái lượt thử PIN của phôi thẻ vào chip JCIDE!
-        if (this.mode === 'pcsc') {
-            const scan = this.winSCard.listReaders();
-            if (scan.readers.length > 0) {
-                const conn = this.winSCard.ensureConnectedToPreferredReader(scan.readers);
-                if (conn.connected) {
-                    this.swappingSlot = true;
-                    try {
-                        if (summaryBeforeSwap.isBlank) {
-                            await this.execute((0, apduBuilder_1.buildClearCard)(this.adminMasterKey));
-                            syncedToJcide = true;
-                        }
-                        else {
-                            const pinAscii = target.simulator.getPinAsciiForSwap() || '123456';
-                            const raw128 = target.simulator.getRawCustomerData();
-                            await this.execute((0, apduBuilder_1.buildSetupPin)(pinAscii, this.adminMasterKey));
-                            await this.execute((0, apduBuilder_1.buildWriteData)(raw128));
-                            await this.execute((0, apduBuilder_1.buildLogoutPin)());
-                            // Khôi phục chính xác số lượt thử PIN còn lại (ví dụ 2/3, 1/3 hoặc 0/3 đã khóa SW 6983) trên OwnerPIN của JCIDE
-                            const wrongCount = Math.max(0, Math.min(3, 3 - savedTries));
-                            if (wrongCount > 0) {
-                                const wrongPin = pinAscii === '0000' ? '9999' : '0000';
-                                for (let i = 0; i < wrongCount; i++) {
-                                    await this.execute((0, apduBuilder_1.buildVerifyPin)(wrongPin), { silentLog: true });
-                                }
-                            }
-                            target.simulator.syncFromRealCardState({ pinTriesRemaining: savedTries });
-                            syncedToJcide = true;
-                        }
-                    }
-                    finally {
-                        this.swappingSlot = false;
-                    }
-                }
-            }
-        }
+        // Switching the mock deck must never overwrite a connected physical card.
         return {
             slot: target.simulator.toSummary(target.slotId, target.label, true),
-            syncedToJcide,
+            syncedToJcide: false,
         };
     }
     /**
@@ -711,7 +681,8 @@ class PcscBridge {
             readerName,
             commandName: built.commandName,
             description: built.description,
-            txHex: built.hex,
+            txHex: [0x20, 0x22, 0x24, 0x26, 0x2a, 0x2c, 0x30, 0x34, 0x38, 0x46].includes(built.buffer[1])
+                ? (0, apduBuilder_1.toSpacedHex)(built.buffer.subarray(0, 5)) + ' [ẩn]' : built.hex,
             rxDataHex: data.length > 0 ? (0, apduBuilder_1.toSpacedHex)(data) : '',
             swHex: status.swHex,
             swCodeName: status.codeName,
@@ -770,6 +741,17 @@ class PcscBridge {
             if (isSelectCmd) {
                 this.appletSelected = parsed.status.ok;
             }
+            if (this.mode === 'mock' && [0x22, 0x24, 0x26, 0x2a, 0x2c, 0x34, 0x46].includes(built.buffer[1])) {
+                const slot = this.getActiveMockSlot();
+                if (slot) {
+                    const { cardId, pinTriesRemaining } = slot.simulator.toSummary(slot.slotId, '', true);
+                    if (cardId)
+                        await prisma_1.prisma.$transaction(async (tx) => {
+                            await this.saveChip(cardId, tx, slot.simulator);
+                            await tx.cardMember.updateMany({ where: { cardId }, data: { pinTriesRemaining } });
+                        });
+                }
+            }
             return parsed;
         });
     }
@@ -784,6 +766,11 @@ class PcscBridge {
         return this.execute(built, { skipAutoSelect: true });
     }
     async getReaderStatusSnapshot(silentPoll = true) {
+        const snap = await this.scan(silentPoll);
+        const rsaChecks = this.checks.filter(c => c.cardId === snap.publicPeek?.cardId);
+        return { ...snap, rsaChecks, lastRsaCheck: rsaChecks[0] };
+    }
+    async scan(silentPoll) {
         return this.enqueue(async () => {
             if (this.mode === 'mock') {
                 const activeSlot = this.getActiveMockSlot();
@@ -919,17 +906,13 @@ class PcscBridge {
                         publicPeek = (0, cardCodec_1.decodePublicPeek)(peekParsed.data);
                     }
                 }
-                if (!this.swappingSlot && cardStatus?.pinInitialized) {
-                    const activeSlot = this.getActiveMockSlot();
-                    if (activeSlot) {
-                        const activeSummary = activeSlot.simulator.toSummary(activeSlot.slotId, activeSlot.label, true);
-                        if (!activeSummary.isBlank &&
-                            (!publicPeek?.cardId || publicPeek.cardId === activeSummary.cardId)) {
-                            activeSlot.simulator.syncFromRealCardState({
-                                pinTriesRemaining: cardStatus.pinTriesRemaining,
-                            });
-                        }
-                    }
+                if (publicPeek?.cardId && cardStatus?.pinInitialized) {
+                    // An attached card owns its retry counter. Never copy a mock PIN onto it.
+                    const pinTriesRemaining = cardStatus.pinTriesRemaining;
+                    await prisma_1.prisma.cardMember.updateMany({
+                        where: { cardId: publicPeek.cardId, slotId: null, pinTriesRemaining: { not: pinTriesRemaining } },
+                        data: { pinTriesRemaining },
+                    });
                 }
                 return {
                     mode: 'pcsc',

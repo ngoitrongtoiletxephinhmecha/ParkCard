@@ -41,11 +41,16 @@ model CardMember {
   // Giai đoạn 2: Định danh mật mã RSA-1024 & Bọc khóa AES-128
   publicKeyMod   String?
   publicKeyExp   String?
-  keyFingerprint    String?
-  keyWrapVersion    Int               @default(1)
-  mockPinBackup     String            @default("123456")
-  pinTriesRemaining Int               @default(3)
-  pinHistoryJson    String            @default("[]")
+  keyFingerprint String?
+  keyWrapVersion Int               @default(1)
+  pinTriesRemaining Int            @default(3)
+  pinHistoryJson    String         @default("[]")
+  showAvatar        Boolean        @default(true)
+  avatarDataUrl     String?
+  avatarLayoutJson  String         @default("{}")
+  avatarHash     String?
+  mustChangePin  Boolean           @default(true)
+  paymentOrders  PaymentOrder[]
 
   // Giai đoạn 3: Đồng bộ giao dịch nguyên tử Thẻ <-> CSDL
   txCounter      Int               @default(1)
@@ -59,9 +64,6 @@ model CardMember {
   showContactless Boolean          @default(true)
   showQrBack      Boolean          @default(true)
   holoFinish      Boolean          @default(true)
-  showAvatar       Boolean          @default(true)
-  avatarDataUrl    String?
-  avatarLayoutJson String           @default("{}")
 
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
@@ -168,4 +170,35 @@ model RideBooking {
   status     String      @default("CONFIRMED")
   createdAt  DateTime    @default(now())
   member     CardMember? @relation(fields: [cardId], references: [cardId], onDelete: Cascade)
+}
+
+// Tách EEPROM giả lập đã mã hóa khỏi dữ liệu trả về API.
+model MockChip {
+  cardId String @id
+  sealed Bytes
+}
+
+model PaymentOrder {
+  id              String @id @default(cuid())
+  orderCode       String @unique
+  cardId          String
+  amount          Int
+  transferContent String @unique
+  provider        String @default("sepay")
+  bankCode        String
+  accountNo       String
+  accountName     String
+  qrUrl           String
+  providerOrderId String? @unique
+  status          String @default("PENDING")
+  bankTxId        String?
+  paidAt          DateTime?
+  creditedAt      DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  member          CardMember @relation(fields: [cardId], references: [cardId], onDelete: Cascade)
+
+  @@unique([provider, bankTxId])
+  @@index([cardId, createdAt])
 }

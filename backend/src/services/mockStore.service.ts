@@ -314,7 +314,7 @@ class MockParkStore {
     {
       id: 'TAP-1001',
       timestamp: new Date(Date.now() - 25 * 60_000).toISOString(),
-      cardId: 'PK-2026-0001',
+      cardId: 'PK-20261216-0001',
       memberName: 'Nguyễn Minh Anh',
       tier: 3,
       gameId: 'GAME-01',
@@ -331,7 +331,7 @@ class MockParkStore {
     {
       id: 'TAP-1002',
       timestamp: new Date(Date.now() - 14 * 60_000).toISOString(),
-      cardId: 'PK-2026-0042',
+      cardId: 'PK-20261216-0002',
       memberName: 'Trần Quốc Bảo',
       tier: 1,
       gameId: 'GAME-06',
@@ -351,7 +351,7 @@ class MockParkStore {
     {
       id: 'GATE-901',
       timestamp: new Date(Date.now() - 95 * 60_000).toISOString(),
-      cardId: 'PK-2026-0001',
+      cardId: 'PK-20261216-0001',
       memberName: 'Nguyễn Minh Anh',
       tierName: TIER_LABELS[3],
       gateId: 'G-MAIN-01',
@@ -363,7 +363,7 @@ class MockParkStore {
     {
       id: 'GATE-902',
       timestamp: new Date(Date.now() - 45 * 60_000).toISOString(),
-      cardId: 'PK-2026-0018',
+      cardId: 'PK-20261216-0003',
       memberName: 'Lê Hoàng Nam',
       tierName: TIER_LABELS[2],
       gateId: 'G-WATER-02',
@@ -377,7 +377,7 @@ class MockParkStore {
   public bookings: RideBookingItem[] = [
     {
       id: 'BK-501',
-      cardId: 'PK-2026-0001',
+      cardId: 'PK-20261216-0001',
       memberName: 'Nguyễn Minh Anh',
       gameId: 'GAME-01',
       gameName: 'Tàu Lượn Siêu Tốc Rồng Thép',
@@ -390,7 +390,7 @@ class MockParkStore {
     },
     {
       id: 'BK-502',
-      cardId: 'PK-2026-0001',
+      cardId: 'PK-20261216-0001',
       memberName: 'Nguyễn Minh Anh',
       gameId: 'GAME-06',
       gameName: 'Du Thuyền Safari Đêm & VIP Lounge',
@@ -455,7 +455,7 @@ class MockParkStore {
     {
       id: 'RDM-301',
       timestamp: new Date(Date.now() - 60 * 60_000).toISOString(),
-      cardId: 'PK-2026-0001',
+      cardId: 'PK-20261216-0001',
       memberName: 'Nguyễn Minh Anh',
       giftId: 'GIFT-01',
       giftName: 'Combo Bắp Phô Mai & Nước Khổng Lồ',
@@ -466,7 +466,7 @@ class MockParkStore {
 
   public sampleVisitors = [
     {
-      cardId: 'PK-2026-0042',
+      cardId: 'PK-20261216-0002',
       fullName: 'Trần Quốc Bảo',
       tier: 1 as CardTierCode,
       balance: 210000,
@@ -474,7 +474,7 @@ class MockParkStore {
       status: 1,
     },
     {
-      cardId: 'PK-2026-0018',
+      cardId: 'PK-20261216-0003',
       fullName: 'Lê Hoàng Nam',
       tier: 2 as CardTierCode,
       balance: 480000,
@@ -482,7 +482,7 @@ class MockParkStore {
       status: 3,
     },
     {
-      cardId: 'PK-2026-0099',
+      cardId: 'PK-20261216-0003',
       fullName: 'Phạm Ngọc Khánh Vy',
       tier: 4 as CardTierCode,
       balance: 1500000,
@@ -492,8 +492,8 @@ class MockParkStore {
   ];
 
   public cardDesigns: Record<string, CardDesignConfig> = {
-    'PK-2026-0001': {
-      cardId: 'PK-2026-0001',
+    'PK-20261216-0001': {
+      cardId: 'PK-20261216-0001',
       themeId: 3,
       parkSubtitle: 'WONDERLAND RESORT & THEME PARK',
       customTagline: 'GOLD VIP MEMBER • FASTPASS PRIORITY',

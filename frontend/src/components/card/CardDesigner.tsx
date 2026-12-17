@@ -59,7 +59,7 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
   const handleSyncDesignToCard = async () => {
     setSaving(true);
     try {
-      const cardId = profile.cardId || 'PK-2026-0001';
+      const cardId = profile.cardId || 'PK-20261216-0001';
       await api.saveCardDesign(cardId, draftDesign);
 
       // Nếu phiên PIN thẻ đang mở, đồng bộ luôn mã Theme (byte [84]) xuống EEPROM 128-byte của thẻ thật
@@ -132,7 +132,7 @@ export const CardDesigner: React.FC<CardDesignerProps> = ({ profile }) => {
           </div>
           <div ref={exportDualRef} className="w-[480px] p-6 bg-ground space-y-6">
             <div className="text-xs font-mono text-stone-500">
-              ParkSmart · {profile.cardId || 'PK-2026-0001'}
+              ParkSmart · {profile.cardId || 'PK-20261216-0001'}
             </div>
             <SmartCardFrontFace
               profile={{ ...profile, themeId: draftDesign.themeId }}

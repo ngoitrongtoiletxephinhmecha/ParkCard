@@ -43,7 +43,7 @@ router.get('/dashboard', async (_req, res, next) => {
             prisma_1.prisma.gameAttraction.findMany({ orderBy: { id: 'asc' } }),
             prisma_1.prisma.ticketPackage.findMany({ orderBy: { tier: 'asc' } }),
             prisma_1.prisma.giftCatalog.findMany({ orderBy: { pointsCost: 'asc' } }),
-            prisma_1.prisma.cardMember.findMany({ orderBy: { updatedAt: 'desc' } }),
+            prisma_1.prisma.cardMember.findMany({ orderBy: { updatedAt: 'desc' }, omit: { pinHistoryJson: true } }),
             prisma_1.prisma.cardTransaction.findMany({ orderBy: { createdAt: 'desc' }, take: 80 }),
             prisma_1.prisma.gateLog.count({ where: { direction: 'CHECK_IN' } }),
         ]);

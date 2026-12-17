@@ -2,25 +2,29 @@ import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useCardContext } from '../../context/CardContext';
 import { api } from '../../services/api';
-import {
-  CiphertextEepromDump,
-  RsaChallengeReport,
-  RsaPublicKeyResponse,
-} from '../../types/parksmart';
+import { CiphertextEepromDump, RsaChallengeReport, RsaPublicKeyResponse } from '../../types/parksmart';
 import { Button, Dot, StatusBadge } from '../ui';
 
-const Row: React.FC<{ label: React.ReactNode; children: React.ReactNode; mono?: boolean }> = ({ label, children, mono }) => (
+const Row: React.FC<{ label: React.ReactNode; children: React.ReactNode; mono?: boolean }> = ({
+  label,
+  children,
+  mono,
+}) => (
   <div className="py-3 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-4">
     <dt className="text-sm text-stone-500">{label}</dt>
-    <dd className={`text-sm text-ink min-w-0 [overflow-wrap:anywhere] ${mono ? 'font-mono text-xs leading-5' : ''}`}>{children}</dd>
+    <dd
+      className={`text-sm text-ink min-w-0 [overflow-wrap:anywhere] ${mono ? 'font-mono text-xs leading-5' : ''}`}
+    >
+      {children}
+    </dd>
   </div>
 );
 
-const SectionHead: React.FC<{ title: string; description: React.ReactNode; actions?: React.ReactNode }> = ({
-  title,
-  description,
-  actions,
-}) => (
+const SectionHead: React.FC<{
+  title: string;
+  description: React.ReactNode;
+  actions?: React.ReactNode;
+}> = ({ title, description, actions }) => (
   <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
     <div className="min-w-0 max-w-xl">
       <h3 className="text-base text-ink">{title}</h3>
@@ -36,6 +40,7 @@ export const CryptoInspectorPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   // State AES-128 EEPROM Ciphertext & Key-Wrapping
+  const [photo, setPhoto] = useState<import('../../types/parksmart').AvatarDump>();
   const [cipherDump, setCipherDump] = useState<CiphertextEepromDump | null>(null);
   const [savedSnapshot, setSavedSnapshot] = useState<CiphertextEepromDump | null>(null);
 
@@ -44,11 +49,14 @@ export const CryptoInspectorPanel: React.FC = () => {
   const [challengeReport, setChallengeReport] = useState<RsaChallengeReport | null>(null);
 
   const loadAesDump = async () => {
-    if (!reader?.cardPresent) return;
+    setPhoto(undefined);
+    setCipherDump(null);
+    if (!reader?.cardStatus?.dataInitialized) return;
     setBusy(true);
     try {
       const res = await api.getEepromCipherDump();
       setCipherDump(res.data);
+      setPhoto((await api.avatarDump()).data);
       await refreshReaderAndLogs(false);
     } catch (err: any) {
       notify('warning', 'Chưa đọc được vùng nhớ mã hoá', err?.message);
@@ -80,7 +88,7 @@ export const CryptoInspectorPanel: React.FC = () => {
     } else {
       loadRsaPublicKey();
     }
-  }, [subTab, reader?.activeSlotId, reader?.cardStatus?.pinValidated]);
+  }, [subTab, reader?.activeSlotId, reader?.publicPeek?.cardId, reader?.cardStatus?.pinValidated]);
 
   const handleRunChallenge = async (simulateTamper: boolean) => {
     setBusy(true);
@@ -91,7 +99,7 @@ export const CryptoInspectorPanel: React.FC = () => {
       notify(
         res.data.authentic ? 'success' : 'error',
         res.data.authentic ? 'Thẻ hợp lệ, chữ ký RSA khớp' : 'Chữ ký RSA không khớp, nghi thẻ giả',
-        res.data.verdictMessage
+        res.data.verdictMessage,
       );
     } catch (err: any) {
       notify('error', 'Chưa chạy được challenge-response RSA', err?.message);
@@ -141,6 +149,45 @@ export const CryptoInspectorPanel: React.FC = () => {
         ))}
       </div>
 
+      <section className="space-y-2 text-xs">
+        <h3 className="text-sm font-semibold">RSA-1024 trên thẻ hiện tại</h3>
+        {['CONNECT', 'LOGIN', 'TOPUP', 'GAME_TAP'].map((point, i) => {
+          const check = reader?.rsaChecks?.find(
+            (c) =>
+              c.checkpoint === point ||
+              (i === 3 && c.checkpoint === 'REDEEM_GIFT') ||
+              (i === 2 && c.checkpoint === 'TOPUP_CREATE'),
+          );
+          return (
+            <div key={point} className="flex justify-between">
+              <span>{['Kết nối', 'Đăng nhập', 'Nạp tiền', 'Trò chơi và đổi quà'][i]}</span>
+              <span>
+                {check
+                  ? (check.valid ? 'Hợp lệ' : 'Từ chối') +
+                    ' · ' +
+                    new Date(check.at).toLocaleTimeString('vi-VN')
+                  : 'Chưa kiểm tra'}
+              </span>
+            </div>
+          );
+        })}
+      </section>
+      {subTab === 'aes' && (
+        <section className="text-xs space-y-2">
+          <strong>PBKDF2-HMAC-SHA1 · 100 vòng · salt 8 byte</strong>
+          <p>
+            Ảnh AES-128-CBC · {photo?.length || 0} / 6.144 byte · {photo?.chunks || 0} gói
+          </p>
+          {!!photo?.length && (
+            <>
+              <p className="font-mono break-all">IV {photo.avatarIv}</p>
+              <pre className="whitespace-pre-wrap break-all bg-stone-100 p-3 rounded-lg">
+                {photo.ciphertextHex}
+              </pre>
+            </>
+          )}
+        </section>
+      )}
       {subTab === 'aes' && (
         <>
           <section>
@@ -157,7 +204,7 @@ export const CryptoInspectorPanel: React.FC = () => {
                         notify(
                           'info',
                           'Đã lưu mốc đối chứng',
-                          'Đổi PIN rồi bấm Làm mới: Wrapped DEK sẽ khác, bản mã giữ nguyên.'
+                          'Đổi PIN rồi bấm Làm mới: Wrapped DEK sẽ khác, bản mã giữ nguyên.',
                         );
                       }}
                     >
@@ -183,8 +230,9 @@ export const CryptoInspectorPanel: React.FC = () => {
                   Bọc khoá hoạt động đúng
                 </div>
                 <p className="mt-1 text-stone-600">
-                  Phiên bản bọc khoá tăng từ v{savedSnapshot.keyWrapVersion} lên v{cipherDump.keyWrapVersion} và Wrapped DEK
-                  đã đổi. 128 byte bản mã không đổi byte nào, dữ liệu vẫn giải mã đầy đủ.
+                  Phiên bản bọc khoá tăng từ v{savedSnapshot.keyWrapVersion} lên v
+                  {cipherDump.keyWrapVersion} và Wrapped DEK đã đổi. 128 byte bản mã không đổi byte nào,
+                  dữ liệu vẫn giải mã đầy đủ.
                 </p>
               </div>
             )}
@@ -217,7 +265,9 @@ export const CryptoInspectorPanel: React.FC = () => {
                   {cipherDump.wrappedDekHex}
                 </Row>
                 <Row label="Bản mã, 128 byte" mono>
-                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">{cipherDump.ciphertextHex}</pre>
+                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">
+                    {cipherDump.ciphertextHex}
+                  </pre>
                 </Row>
               </dl>
             ) : (
@@ -238,7 +288,9 @@ export const CryptoInspectorPanel: React.FC = () => {
                     <span className="text-stone-500"> · khớp</span>
                   </Row>
                   <Row label="Bản rõ, 128 byte" mono>
-                    <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">{unlockedCard.rawHex}</pre>
+                    <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">
+                      {unlockedCard.rawHex}
+                    </pre>
                   </Row>
                 </dl>
 
@@ -249,9 +301,15 @@ export const CryptoInspectorPanel: React.FC = () => {
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="text-left text-xs text-stone-500 border-b border-line">
-                        <th scope="col" className="font-medium pr-3 py-2">Offset</th>
-                        <th scope="col" className="font-medium px-3 py-2">Trường</th>
-                        <th scope="col" className="font-medium pl-3 py-2">Giá trị</th>
+                        <th scope="col" className="font-medium pr-3 py-2">
+                          Offset
+                        </th>
+                        <th scope="col" className="font-medium px-3 py-2">
+                          Trường
+                        </th>
+                        <th scope="col" className="font-medium pl-3 py-2">
+                          Giá trị
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -273,8 +331,8 @@ export const CryptoInspectorPanel: React.FC = () => {
               </>
             ) : (
               <p className="py-4 text-sm text-stone-500 border-y border-line">
-                Bản rõ đang khoá. Xác thực PIN ở trang Thẻ để thẻ giải bọc <code className="font-mono">sessionDek</code> và
-                hiện dữ liệu.
+                Bản rõ đang khoá. Xác thực PIN ở trang Thẻ để thẻ giải bọc{' '}
+                <code className="font-mono">sessionDek</code> và hiện dữ liệu.
               </p>
             )}
           </section>
@@ -363,7 +421,9 @@ export const CryptoInspectorPanel: React.FC = () => {
                   }
                   mono
                 >
-                  <span className={challengeReport.signatureValid ? '' : 'text-red-700'}>{challengeReport.signatureHex}</span>
+                  <span className={challengeReport.signatureValid ? '' : 'text-red-700'}>
+                    {challengeReport.signatureHex}
+                  </span>
                 </Row>
               </dl>
             </section>

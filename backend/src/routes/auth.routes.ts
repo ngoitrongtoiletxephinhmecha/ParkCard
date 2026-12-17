@@ -1,19 +1,11 @@
-import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import { prisma } from '../db/prisma';
-import { hashAdminPassword } from '../db/seed';
+import { verifyAdminPassword } from '../db/seed';
 import { requireAuth, signSessionToken } from '../middleware/auth.middleware';
 import { cardService, SmartCardError } from '../services/card.service';
 import { pcscBridge } from '../smartcard/pcscBridge';
 
 const router = Router();
-
-function safeStringEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 /**
  * 1. Đăng nhập cổng Quản trị viên (ADMIN) xác thực từ bảng AdminAccount trong SQLite
@@ -27,10 +19,7 @@ router.post('/admin-login', async (req: Request, res: Response, next: NextFuncti
       where: { username },
     });
 
-    const inputHash = hashAdminPassword(password);
-    const validDb =
-      adminRecord && safeStringEqual(inputHash, adminRecord.passwordHash);
-
+    const validDb = adminRecord && verifyAdminPassword(password, adminRecord.passwordHash);
     if (!validDb) {
       res.status(401).json({
         ok: false,
@@ -61,7 +50,7 @@ router.post('/admin-login', async (req: Request, res: Response, next: NextFuncti
  */
 router.post('/user-card-login', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const pin = String(req.body?.pin || '').trim();
+    const pin = req.body?.pin;
     const snap = await pcscBridge.getReaderStatusSnapshot(true);
 
     if (!snap.cardPresent) {
@@ -78,34 +67,27 @@ router.post('/user-card-login', async (req: Request, res: Response, next: NextFu
       );
     }
 
+    const rsaAuthReport = await cardService.assertCardAuthenticRsa("LOGIN");
     const verifyResult = await cardService.verifyPin(pin);
     const profile = verifyResult.cardData?.profile;
-    const cardId = profile?.cardId || snap.publicPeek?.cardId || 'UNKNOWN-CARD';
-    const fullName = profile?.fullName || 'Du Khách ParkSmart';
-
-    let rsaAuthReport = null;
-    if (verifyResult.cardStatus?.rsaReady) {
-      rsaAuthReport = await cardService.verifyCardAuthenticityRsa();
-      if (!rsaAuthReport.authentic) {
-        throw new SmartCardError(
-          `Từ chối đăng nhập Kiosk: ${rsaAuthReport.verdictMessage}`,
-          403
-        );
-      }
+    const cardId = rsaAuthReport.cardId;
+    if (cardId !== snap.publicPeek?.cardId || (profile && cardId !== profile.cardId)) {
+      await cardService.logoutPinSession();
+      throw new SmartCardError('Thẻ đã thay đổi khi đăng nhập.',403);
     }
+    const fullName = profile?.fullName || 'Du Khách ParkSmart';
 
     const { token, session } = signSessionToken({
       role: 'USER',
       subject: cardId,
+      mustChangePin: !!verifyResult.cardStatus?.mustChangePin,
       displayName: fullName,
       cardId,
     });
 
     res.json({
       ok: true,
-      message: rsaAuthReport
-        ? `Xin chào ${fullName}! Đã giải mã AES-128 & đối chứng RSA-1024 với CSDL SQLite thành công.`
-        : `Xin chào ${fullName}! Đăng nhập bằng Thẻ thông minh thành công.`,
+      message: session.mustChangePin ? 'Đổi PIN để mở hồ sơ.' : 'Đã xác thực thẻ và PIN.',
       token,
       session,
       cardStatus: verifyResult.cardStatus,

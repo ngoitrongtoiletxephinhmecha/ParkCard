@@ -96,16 +96,16 @@ export function validateProfileFields(
   const eDate = (values.expiryDate || '').trim();
   if (!isValidIsoDate(eDate)) {
     errors.expiryDate = 'Hạn sử dụng không hợp lệ.';
-  } else if (options.isIssueForm && eDate < today) {
-    errors.expiryDate = 'Hạn sử dụng không được nhỏ hơn ngày hiện tại.';
+  } else if (eDate <= today) {
+    errors.expiryDate = 'Hạn sử dụng phải sau ngày hiện tại.';
   } else if (isValidIsoDate(bDate) && eDate <= bDate) {
     errors.expiryDate = 'Hạn sử dụng phải lớn hơn ngày sinh.';
   }
 
   if (options.isIssueForm && values.initialBalance !== undefined) {
     const bal = Number(values.initialBalance);
-    if (!Number.isFinite(bal) || bal < 0 || bal > 500_000_000) {
-      errors.initialBalance = 'Số dư ban đầu phải từ 0 ₫ đến 500.000.000 ₫.';
+    if (!Number.isSafeInteger(bal) || bal < 0 || bal > 50_000_000) {
+      errors.initialBalance = 'Số dư ban đầu phải từ 0 ₫ đến 50.000.000 ₫.';
     }
   }
 

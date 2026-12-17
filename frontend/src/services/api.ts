@@ -1,3 +1,4 @@
+import type { Portrait, AvatarDump, PaymentOrder } from '../types/parksmart';
 import {
   ApduLogEntry,
   AuthSession,
@@ -46,7 +47,7 @@ export class ApiRequestError extends Error {
 
   constructor(
     message: string,
-    extra?: { statusCode?: number; swHex?: string; triesRemaining?: number; isLocked?: boolean }
+    extra?: { statusCode?: number; swHex?: string; triesRemaining?: number; isLocked?: boolean },
   ) {
     super(message);
     this.statusCode = extra?.statusCode;
@@ -85,6 +86,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  nextId: () => request<{ data: string }>('/card/next-id'),
+  avatar: () => request<{ data: Portrait }>('/card/avatar'),
+  saveAvatar: (avatar: string) =>
+    request<{ data: Portrait }>('/card/avatar', { method: 'PUT', body: JSON.stringify({ avatar }) }),
+  avatarDump: () => request<{ data: AvatarDump }>('/card/crypto/avatar-eeprom'),
+  transactions: () => request<{ data: DbCardTransactionItem[] }>('/card/my-transactions'),
+  orders: () => request<{ data: PaymentOrder[] }>('/payment/orders'),
+  currentOrder: () => request<{ data: PaymentOrder | null }>('/payment/topup/current'),
+  createOrder: (amount: number) =>
+    request<{ data: PaymentOrder }>('/payment/topup/create', {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    }),
+  orderStatus: (code: string) =>
+    request<{ data: PaymentOrder }>('/payment/topup/' + encodeURIComponent(code) + '/status'),
+  creditOrder: (code: string) =>
+    request<{ data: FullCardPayload }>('/payment/topup/' + encodeURIComponent(code) + '/credit', {
+      method: 'POST',
+    }),
   // === AUTHENTICATION & RBAC ===
   adminLogin: (username: string, password: string) =>
     request<{
@@ -120,7 +140,7 @@ export const api = {
   // === SMARTCARD & READER ===
   getReaderStatus: (verbose = false) =>
     request<{ ok: true; data: ReaderStatusSnapshot }>(
-      `/card/reader-status${verbose ? '?verbose=1' : ''}`
+      `/card/reader-status${verbose ? '?verbose=1' : ''}`,
     ),
 
   setCardMode: (mode: CardMode) =>
@@ -193,13 +213,17 @@ export const api = {
     }),
 
   changePin: (oldPin: string, newPin: string) =>
-    request<{ ok: true; swHex: string; message: string; cardStatus: ParsedCardStatus | null }>(
-      '/card/pin/change',
-      {
-        method: 'POST',
-        body: JSON.stringify({ oldPin, newPin }),
-      }
-    ),
+    request<{
+      ok: true;
+      token?: string;
+      session?: AuthSession;
+      swHex: string;
+      message: string;
+      cardStatus: ParsedCardStatus | null;
+    }>('/card/pin/change', {
+      method: 'POST',
+      body: JSON.stringify({ oldPin, newPin }),
+    }),
 
   unblockPin: (adminKey: string, newPin?: string) =>
     request<{ ok: true; swHex: string; message: string; cardStatus: ParsedCardStatus | null }>(
@@ -207,7 +231,7 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ adminKey, newPin }),
-      }
+      },
     ),
 
   logoutPin: () =>
@@ -215,13 +239,10 @@ export const api = {
       method: 'POST',
     }),
 
-  readCardData: (pin?: string) =>
-    request<{ ok: true; data: FullCardPayload }>(
-      `/card/data${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`
-    ),
+  readCardData: () => request<{ ok: true; data: FullCardPayload }>('/card/data'),
 
   updateCardData: (
-    updates: Partial<CustomerCardData> & { pin?: string; design?: Partial<CardDesignConfig> }
+    updates: Partial<CustomerCardData> & { pin?: string; design?: Partial<CardDesignConfig> },
   ) =>
     request<{ ok: true; message: string; data: FullCardPayload }>('/card/data', {
       method: 'PUT',
@@ -244,24 +265,19 @@ export const api = {
       {
         method: 'PUT',
         body: JSON.stringify(design),
-      }
+      },
     ),
 
   factoryResetCard: (adminKey: string) =>
-    request<{ ok: true; message: string; readerStatus: ReaderStatusSnapshot }>(
-      '/card/factory-reset',
-      {
-        method: 'POST',
-        body: JSON.stringify({ adminKey }),
-      }
-    ),
+    request<{ ok: true; message: string; readerStatus: ReaderStatusSnapshot }>('/card/factory-reset', {
+      method: 'POST',
+      body: JSON.stringify({ adminKey }),
+    }),
 
   // === GIAI ĐOẠN 2: AES-128 & RSA-1024 CRYPTO INSPECTOR ===
-  getEepromCipherDump: () =>
-    request<{ ok: true; data: CiphertextEepromDump }>('/card/crypto/eeprom'),
+  getEepromCipherDump: () => request<{ ok: true; data: CiphertextEepromDump }>('/card/crypto/eeprom'),
 
-  getRsaPublicKey: () =>
-    request<{ ok: true; data: RsaPublicKeyResponse }>('/card/crypto/public-key'),
+  getRsaPublicKey: () => request<{ ok: true; data: RsaPublicKeyResponse }>('/card/crypto/public-key'),
 
   runRsaChallenge: (simulateTamper = false) =>
     request<{ ok: true; data: RsaChallengeReport }>('/card/crypto/challenge', {
@@ -364,13 +380,10 @@ export const api = {
     sampleCardId?: string;
     pin?: string;
   }) =>
-    request<{ ok: true; log: GateCheckInLog; cardData?: FullCardPayload | null }>(
-      '/visitor/checkin',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    ),
+    request<{ ok: true; log: GateCheckInLog; cardData?: FullCardPayload | null }>('/visitor/checkin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   createBooking: (payload: {
     cardId: string;

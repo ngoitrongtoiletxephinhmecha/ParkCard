@@ -74,10 +74,10 @@ export const LoginGatewayPage: React.FC = () => {
   const [flipped, setFlipped] = useState(false);
   const [deckModalOpen, setDeckModalOpen] = useState(false);
 
-  const [userPin, setUserPin] = useState('123456');
+  const [userPin, setUserPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [adminUsername, setAdminUsername] = useState('admin');
-  const [adminPassword, setAdminPassword] = useState('admin123');
+  const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPass, setShowAdminPass] = useState(false);
 
   const [busyUser, setBusyUser] = useState(false);
@@ -216,7 +216,7 @@ export const LoginGatewayPage: React.FC = () => {
               </div>
               <div className="text-sm font-extrabold">ParkSmart</div>
               <div className="flex items-center justify-between text-xs font-mono text-blue-100">
-                <span>{reader?.publicPeek?.cardId || 'PK-2026-0001'}</span>
+                <span>{reader?.publicPeek?.cardId || 'PK-20261216-0001'}</span>
                 <Wifi className="w-4 h-4 rotate-90 text-sky-200" />
               </div>
             </div>
@@ -314,7 +314,7 @@ export const LoginGatewayPage: React.FC = () => {
                   </div>
                 )}
 
-                <button
+                {mode === 'mock' && <button
                   type="button"
                   onClick={() => setDeckModalOpen(true)}
                   className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/40 flex items-center justify-between text-sm font-bold text-slate-700 transition-colors"
@@ -324,7 +324,7 @@ export const LoginGatewayPage: React.FC = () => {
                     Chọn thẻ thông minh
                   </span>
                   <span className="text-xs font-semibold text-slate-400">{cardDeck?.slots.length ?? 0} thẻ trong khay</span>
-                </button>
+                </button>}
 
                 {!isLocked && !isBlankCard && (
                   <form
@@ -335,7 +335,7 @@ export const LoginGatewayPage: React.FC = () => {
                     className="space-y-3"
                   >
                     <label htmlFor="kiosk-pin" className="block text-xs font-semibold text-slate-700">
-                      Mã PIN chủ thẻ <span className="font-normal text-slate-400">(thẻ mẫu: 123456)</span>
+                      Mã PIN chủ thẻ
                     </label>
                     <div className="relative">
                       <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -477,9 +477,6 @@ export const LoginGatewayPage: React.FC = () => {
                         {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
-                    <p className="mt-1.5 text-[11px] text-slate-500">
-                      Tài khoản mẫu: <span className="font-mono font-semibold text-indigo-700">admin / admin123</span>
-                    </p>
                   </div>
                   <button
                     type="submit"

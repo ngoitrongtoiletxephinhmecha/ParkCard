@@ -7,3 +7,8 @@ node_modules/
 
 # taste-skill output
 .taste-skill/
+
+backend/prisma/*.pre-v3.db
+backend/prisma/*.key
+backend/prisma/verify-*.db*
+backend/.env.local

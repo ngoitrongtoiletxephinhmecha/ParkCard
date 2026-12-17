@@ -7,7 +7,7 @@
  * [0..1]    (2B)  : Magic Header "PS" (0x50, 0x53)
  * [2]       (1B)  : Trạng thái thẻ (0=Blank, 1=Active, 2=Suspended, 3=CheckedIn)
  * [3]       (1B)  : Hạng thẻ / Gói vé (1=Standard, 2=Silver, 3=Gold VIP, 4=Unlimited Pass)
- * [4..19]   (16B) : Mã thẻ (ASCII, ví dụ: "PK-2026-0001")
+ * [4..19]   (16B) : Mã thẻ (ASCII, ví dụ: "PK-20261216-0001")
  * [20..55]  (36B) : Họ và tên chủ thẻ (UTF-8 tiếng Việt có dấu)
  * [56..59]  (4B)  : Ngày sinh YYYYMMDD (UInt32 Big-Endian)
  * [60..71]  (12B) : Số điện thoại (ASCII)
@@ -110,7 +110,7 @@ function dateStrToUint32(dateStr: string): number {
 }
 
 function uint32ToDateStr(val: number): string {
-  if (!val || val < 19000101 || val > 21001231) return '2026-01-01';
+  if (!val || val < 19000101 || val > 99991231) return '2026-01-01';
   const s = val.toString().padStart(8, '0');
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 }
@@ -149,7 +149,7 @@ export function encodeCustomerData(data: CustomerCardData): Buffer {
   buf[3] = (data.tier ?? 1) & 0xff;
 
   // [4..19] Card ID (16B)
-  writeFixedUtf8(buf, 4, 16, data.cardId || 'PK-2026-0001');
+  writeFixedUtf8(buf, 4, 16, data.cardId || 'PK-20261216-0001');
 
   // [20..55] Full Name (36B UTF-8)
   writeFixedUtf8(buf, 20, 36, data.fullName || 'Khách Hàng ParkSmart');

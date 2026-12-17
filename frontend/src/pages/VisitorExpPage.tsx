@@ -116,7 +116,7 @@ export const VisitorExpPage: React.FC = () => {
   >([]);
 
   const [useConnectedCard, setUseConnectedCard] = useState(!isAdmin);
-  const [sampleCardId, setSampleCardId] = useState('PK-2026-0099');
+  const [sampleCardId, setSampleCardId] = useState('PK-20261216-0003');
   const [selectedGateId, setSelectedGateId] = useState(GATES[0].id);
 
   const [bookingForm, setBookingForm] = useState({
@@ -178,8 +178,8 @@ export const VisitorExpPage: React.FC = () => {
     const useReal = !isAdmin || useConnectedCard;
     const activeVisitor = sampleVisitors.find((s) => s.cardId === sampleCardId);
     const cardId = useReal
-      ? unlockedCard?.profile.cardId || authSession?.cardId || 'PK-2026-0001'
-      : activeVisitor?.cardId || 'PK-2026-0099';
+      ? unlockedCard?.profile.cardId || authSession?.cardId || 'PK-20261216-0001'
+      : activeVisitor?.cardId || 'PK-20261216-0003';
     const memberName = useReal
       ? unlockedCard?.profile.fullName || authSession?.displayName || 'Nguyễn Minh Anh'
       : activeVisitor?.fullName || 'Phạm Ngọc Khánh Vy';

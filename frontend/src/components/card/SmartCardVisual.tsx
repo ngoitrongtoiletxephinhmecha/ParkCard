@@ -89,7 +89,7 @@ interface SmartCardVisualProps {
 }
 
 const DeterministicQrSvg: React.FC<{ value: string }> = ({ value }) => {
-  const seedStr = value || 'PK-2026-0001';
+  const seedStr = value || 'PK-20261216-0001';
   const size = 11;
   const cells: boolean[] = [];
   let hash = 2166136261;
@@ -134,7 +134,7 @@ export const SmartCardFrontFace: React.FC<{
   const theme =
     CARD_THEMES.find((t) => t.id === (design.themeId || profile.themeId || 3)) || CARD_THEMES[2];
   const tierLabel = TIER_NAMES[profile.tier || 3] || 'PARKSMART MEMBER';
-  const cardId = profile.cardId || 'PK-2026-0001';
+  const cardId = profile.cardId || 'PK-20261216-0001';
   const fullName = profile.fullName || 'NGUYỄN MINH ANH';
   const balance = Number(profile.balance ?? 0);
   const points = Number(profile.points ?? 0);
@@ -379,7 +379,7 @@ export const SmartCardBackFace: React.FC<{
   profile: Partial<CustomerCardData>;
   design: CardDesignConfig;
 }> = ({ profile, design }) => {
-  const cardId = profile.cardId || 'PK-2026-0001';
+  const cardId = profile.cardId || 'PK-20261216-0001';
   const crc = profile.crc16 || 'A5C3';
 
   return (

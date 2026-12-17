@@ -132,9 +132,9 @@ export const AdminOpsPage: React.FC = () => {
   });
 
   // Công cụ Admin Thẻ
-  const [adminKey, setAdminKey] = useState('99999999');
+  const [adminKey, setAdminKey] = useState('');
   const [unblockMode, setUnblockMode] = useState<'TRIES_ONLY' | 'RESET_PIN'>('TRIES_ONLY');
-  const [resetNewPin, setResetNewPin] = useState('123456');
+  const [resetNewPin, setResetNewPin] = useState('');
 
   const loadDashboard = async () => {
     try {
@@ -1144,7 +1144,7 @@ export const AdminOpsPage: React.FC = () => {
                 leftIcon={<Lock className="w-4 h-4" />}
                 value={adminKey}
                 onChange={(e) => setAdminKey(e.target.value)}
-                hint="Mặc định trên thẻ: 99999999."
+                hint="Nhập 8 chữ số PUK của thẻ."
                 className="font-mono"
               />
 

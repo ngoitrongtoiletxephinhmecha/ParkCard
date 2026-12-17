@@ -1,3 +1,4 @@
+import { ForceChangePinModal } from './components/auth/ForceChangePinModal';
 import React, { useEffect, useState } from 'react';
 import { X, CheckCircle2, AlertTriangle, XCircle, Info } from 'lucide-react';
 import { CardProvider, useCardContext } from './context/CardContext';
@@ -87,6 +88,7 @@ const MainShell: React.FC = () => {
     );
   }
 
+  if (authSession.role === 'USER' && authSession.mustChangePin) return <ForceChangePinModal />;
   const isAdmin = authSession.role === 'ADMIN';
 
   return (

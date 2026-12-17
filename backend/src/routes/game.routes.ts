@@ -76,7 +76,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
       prisma.ticketPackage.findMany({ orderBy: { tier: 'asc' } }),
       isUser
         ? Promise.resolve([])
-        : prisma.cardMember.findMany({ orderBy: { updatedAt: 'desc' }, take: 20 }),
+        : prisma.cardMember.findMany({ where: { publicKeyMod: null, slotId: null, cardId: { not: '' }, status: { gt: 0 } }, orderBy: { updatedAt: 'desc' }, take: 20 }),
       prisma.cardTransaction.findMany({
         where: {
           type: { in: ['GAME_TAP', 'GAME_DENIED'] },
@@ -139,8 +139,12 @@ router.post('/tap', async (req: Request, res: Response, next: NextFunction) => {
       const profile = cardData.profile;
       const pkg = packages.find((p) => p.tier === profile.tier) || packages[0];
 
+      const verifyDeniedTap = () => cardService.assertCardAuthenticRsa('GAME_TAP', {
+        cardId: profile.cardId, txCounter: profile.txCounter, gameId, amount: game.price
+      });
       const zoneAllowed = pkg.allowedZones.includes(game.zone) && profile.tier >= game.minTier;
       if (!zoneAllowed) {
+        await verifyDeniedTap();
         const deniedTx = await prisma.cardTransaction.create({
           data: {
             cardId: profile.cardId,
@@ -170,6 +174,7 @@ router.post('/tap', async (req: Request, res: Response, next: NextFunction) => {
       const chargedAmount = Math.round((game.price * (100 - discount)) / 100);
 
       if (profile.balance < chargedAmount) {
+        await verifyDeniedTap();
         const lowTx = await prisma.cardTransaction.create({
           data: {
             cardId: profile.cardId,
@@ -260,6 +265,10 @@ router.post('/tap', async (req: Request, res: Response, next: NextFunction) => {
         ? await prisma.cardMember.findUnique({ where: { cardId: sampleCardId } })
         : null) || (await prisma.cardMember.findFirst());
 
+    if (sampleMember?.publicKeyMod || sampleMember?.slotId) {
+      res.status(403).json({ok:false,message:'Hãy cắm thẻ để xác thực RSA trước khi quẹt.'});
+      return;
+    }
     if (!sampleMember) {
       res.status(404).json({ ok: false, message: 'Chưa có hồ sơ khách hàng trong CSDL.' });
       return;

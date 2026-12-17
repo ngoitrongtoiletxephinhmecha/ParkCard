@@ -5,7 +5,7 @@
  * và giải mã chi tiết Status Word (SW1-SW2) sang thông điệp kỹ thuật + tiếng Việt.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.INS = exports.CLA_PARKCARD = exports.APPLET_AID_HEX = exports.PACKAGE_AID_HEX = void 0;
+exports.buildReadAvatar = exports.buildWriteAvatar = exports.buildChangeAdminKey = exports.buildVerifyAdmin = exports.INS = exports.CLA_PARKCARD = exports.APPLET_AID_HEX = exports.PACKAGE_AID_HEX = void 0;
 exports.toSpacedHex = toSpacedHex;
 exports.fromHex = fromHex;
 exports.buildSelectApplet = buildSelectApplet;
@@ -37,6 +37,10 @@ exports.INS = {
     CHANGE_PIN: 0x24,
     UNBLOCK_PIN: 0x26,
     LOGOUT_PIN: 0x28,
+    VERIFY_ADMIN: 0x2a,
+    CHANGE_ADMIN_KEY: 0x2c,
+    WRITE_AVATAR: 0x38,
+    READ_AVATAR: 0x3a,
     WRITE_DATA: 0x30,
     READ_DATA: 0x32,
     CLEAR_CARD: 0x34,
@@ -76,7 +80,7 @@ function buildSelectApplet(aidHex = exports.APPLET_AID_HEX) {
     return makeApdu('SELECT_APPLET', `Chọn ParkCardApplet (AID: ${aidHex.toUpperCase()})`, frame);
 }
 function buildGetStatus() {
-    return makeApdu('INS_GET_STATUS', 'Đọc trạng thái thẻ, cờ PIN, AES-128 & RSA-1024 (10 bytes)', [exports.CLA_PARKCARD, exports.INS.GET_STATUS, 0x00, 0x00, 0x0a]);
+    return makeApdu('INS_GET_STATUS', 'Đọc trạng thái thẻ, cờ PIN, AES-128 & RSA-1024 (14 bytes)', [exports.CLA_PARKCARD, exports.INS.GET_STATUS, 0x00, 0x00, 0x0e]);
 }
 function buildSetupPin(pin, adminKey) {
     const pinBuf = Buffer.from(pin, 'ascii');
@@ -130,15 +134,15 @@ function buildUnblockPin(adminKey, newPin) {
         ? 'Admin mở khóa PUK, khôi phục DEK dự phòng & bọc lại theo PIN mới'
         : 'Admin mở khóa PUK & khôi phục 3 lượt thử PIN', frame);
 }
-function buildLogoutPin() {
-    return makeApdu('INS_LOGOUT_PIN', 'Khóa phiên PIN & xóa khóa AES-128 DEK trên RAM thẻ', [exports.CLA_PARKCARD, exports.INS.LOGOUT_PIN, 0x00, 0x00, 0x00]);
+function buildLogoutPin(adminOnly = false) {
+    return makeApdu('INS_LOGOUT_PIN', 'Khóa phiên PIN & xóa khóa AES-128 DEK trên RAM thẻ', [exports.CLA_PARKCARD, exports.INS.LOGOUT_PIN, adminOnly ? 1 : 0, 0x00, 0x00]);
 }
-function buildWriteData(data128) {
+function buildWriteData(data128, personal = false) {
     if (data128.length !== 128) {
         throw new Error(`Khối dữ liệu ghi lên thẻ phải đúng 128 byte (nhận được ${data128.length} byte).`);
     }
     const frame = Buffer.concat([
-        Buffer.from([exports.CLA_PARKCARD, exports.INS.WRITE_DATA, 0x00, 0x00, 0x80]),
+        Buffer.from([exports.CLA_PARKCARD, exports.INS.WRITE_DATA, personal ? 1 : 0, 0x00, 0x80]),
         data128,
     ]);
     return makeApdu('INS_WRITE_DATA', 'Mã hóa AES-128-CBC & ghi khối dữ liệu 128-byte xuống EEPROM', frame);
@@ -214,10 +218,14 @@ function decodeStatusWord(sw1, sw2) {
             isLocked,
             message: isLocked
                 ? 'Nhập sai PIN đủ 3 lần — Thẻ đã chính thức bị KHÓA! Cần Admin mở khóa (63C0).'
-                : `Sai mã PIN! Còn ${triesRemaining} lần thử trước khi khóa thẻ (${swHex}).`,
+                : `Sai PIN hoặc PUK! Còn ${triesRemaining} lần thử trước khi khóa thẻ (${swHex}).`,
         };
     }
     switch (sw) {
+        case 0x6984:
+            return { sw, swHex, ok: false, codeName: 'PIN_REUSED', message: 'Mã mới phải khác mã cũ (6984).' };
+        case 0x6986:
+            return { sw, swHex, ok: false, codeName: 'MUST_CHANGE_PIN', message: 'Cần đổi PIN trước khi sử dụng (6986).' };
         case 0x6982:
             return {
                 sw,
@@ -234,7 +242,7 @@ function decodeStatusWord(sw1, sw2) {
                 codeName: 'SW_AUTHENTICATION_METHOD_BLOCKED',
                 triesRemaining: 0,
                 isLocked: true,
-                message: 'Thẻ đang bị KHÓA do nhập sai PIN quá 3 lần. Vui lòng dùng quyền Admin để mở khóa (6983).',
+                message: 'PIN hoặc PUK đã hết lượt thử (6983).',
             };
         case 0x6985:
             return {
@@ -258,7 +266,7 @@ function decodeStatusWord(sw1, sw2) {
                 swHex,
                 ok: false,
                 codeName: 'SW_WRONG_DATA',
-                message: 'Dữ liệu đầu vào sai định dạng (Mã PIN chỉ chấp nhận chữ số 0-9, dài 4-8 ký tự) (6A80).',
+                message: 'Dữ liệu gửi tới thẻ không hợp lệ (6A80).',
             };
         case 0x6a89:
             return {
@@ -290,7 +298,7 @@ function decodeStatusWord(sw1, sw2) {
                 swHex,
                 ok: false,
                 codeName: 'SW_INS_NOT_SUPPORTED',
-                message: 'Mã lệnh INS chưa được hỗ trợ ở phiên bản Applet đang nạp trên JCIDE — Hãy nạp bản ParkCardApplet Mốc 2 mới nhất! (6D00).',
+                message: 'Mã lệnh INS chưa được hỗ trợ ở phiên bản Applet đang nạp trên JCIDE — Hãy nạp bản ParkCardApplet v3! (6D00).',
             };
         case 0x6e00:
             return {
@@ -311,13 +319,17 @@ function decodeStatusWord(sw1, sw2) {
     }
 }
 function parseCardStatusBytes(data) {
-    if (data.length < 8) {
-        throw new Error(`Phản hồi INS_GET_STATUS không đủ 8 byte (nhận ${data.length} byte).`);
+    if (data.length !== 14 || data[0] !== 3) {
+        throw new Error(`Phản hồi INS_GET_STATUS cần applet v3, 14 byte (nhận ${data.length} byte).`);
     }
     const stage = data[2];
     return {
         version: `${data[0]}.${data[1]}`,
         securityStage: stage,
+        mustChangePin: data[10] === 1,
+        adminValid: data[11] === 1,
+        pukTriesRemaining: data[12] ?? 0,
+        avatarInitialized: data[13] === 1,
         pinInitialized: data[3] === 1,
         pinValidated: data[4] === 1,
         pinTriesRemaining: data[5],
@@ -344,3 +356,14 @@ function parseCiphertextDump(buf) {
         isBlankCiphertext,
     };
 }
+function send(name, ins, data, p1 = 0, p2 = 0) {
+    return makeApdu(name, name, Buffer.concat([Buffer.from([exports.CLA_PARKCARD, ins, p1, p2, data.length]), data]));
+}
+const buildVerifyAdmin = (puk) => send('INS_VERIFY_ADMIN', exports.INS.VERIFY_ADMIN, Buffer.from(puk));
+exports.buildVerifyAdmin = buildVerifyAdmin;
+const buildChangeAdminKey = (oldPuk, newPuk) => send('INS_CHANGE_ADMIN_KEY', exports.INS.CHANGE_ADMIN_KEY, Buffer.from(oldPuk + newPuk));
+exports.buildChangeAdminKey = buildChangeAdminKey;
+const buildWriteAvatar = (phase, index = 0, data = Buffer.alloc(0)) => send('INS_WRITE_AVATAR', exports.INS.WRITE_AVATAR, data, phase, index);
+exports.buildWriteAvatar = buildWriteAvatar;
+const buildReadAvatar = (phase, index = 0, length = 8) => makeApdu('INS_READ_AVATAR', 'Đọc ảnh EEPROM', [exports.CLA_PARKCARD, exports.INS.READ_AVATAR, phase, index, length]);
+exports.buildReadAvatar = buildReadAvatar;

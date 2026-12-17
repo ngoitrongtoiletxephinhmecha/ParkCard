@@ -80,8 +80,8 @@ export const GameControlPage: React.FC = () => {
   const [tapSource, setTapSource] = useState<'REAL_CARD' | 'SAMPLE_CARD'>(
     isAdmin ? 'SAMPLE_CARD' : 'REAL_CARD'
   );
-  const [sampleCardId, setSampleCardId] = useState<string>('PK-2026-0042');
-  const [pinForTap, setPinForTap] = useState<string>('123456');
+  const [sampleCardId, setSampleCardId] = useState<string>('PK-20261216-0002');
+  const [pinForTap, setPinForTap] = useState<string>('');
   const [lastTapResult, setLastTapResult] = useState<GameTapLog | null>(null);
   const [busy, setBusy] = useState(false);
 

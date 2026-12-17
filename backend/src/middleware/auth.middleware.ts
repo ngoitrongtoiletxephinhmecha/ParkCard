@@ -1,3 +1,4 @@
+import { pcscBridge } from '../smartcard/pcscBridge';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
 
@@ -8,6 +9,7 @@ export interface AuthSessionPayload {
   subject: string;
   displayName: string;
   cardId?: string;
+  mustChangePin?: boolean;
   exp: number;
 }
 
@@ -20,35 +22,40 @@ declare global {
 }
 
 const AUTH_SECRET =
-  process.env.AUTH_SECRET || 'parksmart-local-bridge-hmac-secret-key-2026';
+  process.env.AUTH_SECRET && !process.env.AUTH_SECRET.startsWith('parksmart-local-')
+    ? process.env.AUTH_SECRET
+    : crypto.randomBytes(32);
+const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 giờ
 
-export function signSessionToken(
-  payload: Omit<AuthSessionPayload, 'exp'>
-): { token: string; session: AuthSessionPayload } {
+export function signSessionToken(payload: Omit<AuthSessionPayload, 'exp'>): {
+  token: string;
+  session: AuthSessionPayload;
+} {
   const fullPayload: AuthSessionPayload = {
     ...payload,
-    exp: Date.now() + SESSION_TTL_MS,
+    exp: Math.floor((Date.now() + SESSION_TTL_MS) / 1000),
   };
   const bodyB64 = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = crypto
     .createHmac('sha256', AUTH_SECRET)
-    .update(bodyB64)
+    .update(header + '.' + bodyB64)
     .digest('base64url');
   return {
-    token: `${bodyB64}.${sig}`,
+    token: `${header}.${bodyB64}.${sig}`,
     session: fullPayload,
   };
 }
 
 export function verifySessionToken(token: string): AuthSessionPayload | null {
   if (!token || !token.includes('.')) return null;
-  const [bodyB64, sig] = token.split('.');
+  const [prefix, bodyB64, sig, ...extra] = token.split('.');
+  if (prefix !== header || extra.length) return null;
   if (!bodyB64 || !sig) return null;
 
   const expectedSig = crypto
     .createHmac('sha256', AUTH_SECRET)
-    .update(bodyB64)
+    .update(header + '.' + bodyB64)
     .digest('base64url');
 
   const sigBuf = Buffer.from(sig);
@@ -58,10 +65,8 @@ export function verifySessionToken(token: string): AuthSessionPayload | null {
   }
 
   try {
-    const parsed = JSON.parse(
-      Buffer.from(bodyB64, 'base64url').toString('utf8')
-    ) as AuthSessionPayload;
-    if (!parsed.exp || parsed.exp < Date.now()) {
+    const parsed = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8')) as AuthSessionPayload;
+    if (!parsed.exp || parsed.exp * 1000 <= Date.now()) {
       return null;
     }
     return parsed;
@@ -81,7 +86,7 @@ function extractBearerToken(req: Request): string | null {
 /**
  * Yêu cầu người dùng đã đăng nhập (bằng thẻ USER hoặc tài khoản ADMIN)
  */
-export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const token = extractBearerToken(req);
   const session = token ? verifySessionToken(token) : null;
   if (!session) {
@@ -92,6 +97,41 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
   req.auth = session;
+  if (
+    session.role === 'USER' &&
+    !['/api/auth/me', '/api/auth/logout', '/api/card/reader-status'].includes(
+      req.originalUrl.split('?')[0],
+    )
+  ) {
+    try {
+      const change = req.originalUrl.split('?')[0] === '/api/card/pin/change';
+      const snap = await pcscBridge.getReaderStatusSnapshot();
+      if (!change && (session.mustChangePin || snap.cardStatus?.mustChangePin)) {
+        res
+          .status(403)
+          .json({
+            ok: false,
+            code: 'MUST_CHANGE_PIN',
+            message: 'Bạn cần đổi mã PIN trước khi tiếp tục.',
+          });
+        return;
+      }
+      const verifying = req.originalUrl.split('?')[0] === '/api/card/pin/verify';
+      if (
+        !session.cardId ||
+        session.cardId !== snap.publicPeek?.cardId ||
+        (!change && !verifying && !snap.cardStatus?.pinValidated)
+      ) {
+        res
+          .status(403)
+          .json({ ok: false, message: 'Thẻ đã thay đổi hoặc đã khóa. Vui lòng đăng nhập lại.' });
+        return;
+      }
+    } catch (e) {
+      next(e);
+      return;
+    }
+  }
   next();
 }
 
@@ -113,12 +153,11 @@ export function requireRole(...allowedRoles: UserRole[]) {
       res.status(403).json({
         ok: false,
         message: `Từ chối truy cập (403 Forbidden): Chức năng này chỉ dành cho quyền ${allowedRoles.join(
-          ' / '
+          ' / ',
         )}.`,
       });
       return;
     }
-    req.auth = session;
-    next();
+    void requireAuth(req, res, next);
   };
 }

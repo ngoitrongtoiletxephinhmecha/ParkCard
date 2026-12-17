@@ -1,3 +1,7 @@
+import { AvatarUploader } from '../components/card/AvatarUploader';
+import { PaymentOrdersPanel } from '../components/payment/PaymentOrdersPanel';
+import { VietQrTopupPanel } from '../components/payment/VietQrTopupPanel';
+import type { Portrait, DbCardTransactionItem } from '../types/parksmart';
 import React, { useEffect, useState } from 'react';
 import {
   RefreshCw,
@@ -61,7 +65,7 @@ export const CardCustomerPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<SubTab>('lookup');
   const [busy, setBusy] = useState(false);
 
-  const [pinInput, setPinInput] = useState('123456');
+  const [pinInput, setPinInput] = useState('');
 
   const [editForm, setEditForm] = useState({
     fullName: '',
@@ -84,12 +88,10 @@ export const CardCustomerPage: React.FC = () => {
     initialBalance: 500000,
     expiryDate: '2027-12-31',
     pin: '123456',
-    overwriteExisting: true,
-    adminKey: '99999999',
   });
 
   const [changePinForm, setChangePinForm] = useState({
-    oldPin: '123456',
+    oldPin: '',
     newPin: '',
     confirmPin: '',
   });
@@ -100,8 +102,8 @@ export const CardCustomerPage: React.FC = () => {
     newPin: string;
   }>({
     mode: 'TRIES_ONLY',
-    adminKey: '99999999',
-    newPin: '123456',
+    adminKey: '',
+    newPin: '',
   });
 
   const [topupAmount, setTopupAmount] = useState<number>(200000);
@@ -109,6 +111,52 @@ export const CardCustomerPage: React.FC = () => {
   const [editErrors, setEditErrors] = useState<CardFormFieldErrors>({});
   const [issueErrors, setIssueErrors] = useState<CardFormFieldErrors>({});
   const [pinErrors, setPinErrors] = useState<ChangePinErrors>({});
+
+  const [portrait, setPortrait] = useState<Portrait>();
+  const [selected, setSelected] = useState('');
+  const [history, setHistory] = useState<DbCardTransactionItem[]>([]);
+  const [counter, setCounter] = useState(false);
+  const cardId = reader?.publicPeek?.cardId;
+  const unlockedId = unlockedCard?.profile.cardId;
+  useEffect(() => {
+    setSelected('');
+    if (activeTab === 'issue' && isAdmin) {
+      api
+        .nextId()
+        .then((r) => setIssueForm((p) => ({ ...p, cardId: r.data })))
+        .catch((e) => notify('error', e.message));
+    }
+  }, [activeTab, cardId, isAdmin]);
+  useEffect(() => {
+    let valid = true;
+    setPortrait(undefined);
+    setHistory([]);
+    if (cardId && (isAdmin || unlockedId === cardId)) {
+      if (reader?.cardStatus?.avatarInitialized)
+        api
+          .avatar()
+          .then((r) => {
+            if (valid) setPortrait(r.data);
+          })
+          .catch((e) => notify('warning', e.message));
+      if (!isAdmin)
+        api
+          .transactions()
+          .then((r) => {
+            if (valid) setHistory(r.data);
+          })
+          .catch((e) => notify('warning', e.message));
+    }
+    return () => {
+      valid = false;
+    };
+  }, [
+    cardId,
+    unlockedId,
+    unlockedCard?.profile.txCounter,
+    isAdmin,
+    reader?.cardStatus?.avatarInitialized,
+  ]);
 
   const handleQuickRsaCheck = async () => {
     setBusy(true);
@@ -161,6 +209,10 @@ export const CardCustomerPage: React.FC = () => {
     setBusy(true);
     try {
       const res = await api.verifyPin(targetPin);
+      if (res.cardStatus?.mustChangePin) {
+        setActiveTab('pin');
+        notify('info', 'Cần đổi PIN trước khi đọc hồ sơ.');
+      }
       if (res.cardData) {
         setUnlockedCard(res.cardData);
       }
@@ -204,8 +256,9 @@ export const CardCustomerPage: React.FC = () => {
     setEditErrors({});
     setBusy(true);
     try {
+      const { phone, birthDate, gender, identityNumber } = editForm;
       const res = await api.updateCardData({
-        ...editForm,
+        ...(isAdmin ? editForm : { phone, birthDate, gender, identityNumber }),
         design: draftDesign,
       });
       setUnlockedCard(res.data);
@@ -234,12 +287,13 @@ export const CardCustomerPage: React.FC = () => {
     try {
       const res = await api.issueCard({
         ...issueForm,
+        avatar: selected || undefined,
         themeId: draftDesign.themeId,
         design: draftDesign,
       });
       setUnlockedCard(res.data);
-      setPinInput(issueForm.pin);
-      setChangePinForm({ oldPin: issueForm.pin, newPin: '', confirmPin: '' });
+      setPinInput('');
+      setChangePinForm({ oldPin: '', newPin: '', confirmPin: '' });
       setPinErrors({});
       await refreshReaderAndLogs(false);
       notify('success', res.message, `Mã thẻ ${res.data.profile.cardId} · đã ghi 128 byte`);
@@ -267,9 +321,8 @@ export const CardCustomerPage: React.FC = () => {
     setBusy(true);
     try {
       const res = await api.changePin(changePinForm.oldPin.trim(), changePinForm.newPin.trim());
-      const nextPin = changePinForm.newPin.trim();
-      setPinInput(nextPin);
-      setChangePinForm({ oldPin: nextPin, newPin: '', confirmPin: '' });
+      setPinInput('');
+      setChangePinForm({ oldPin: '', newPin: '', confirmPin: '' });
       await refreshReaderAndLogs(false);
       notify('success', res.message);
     } catch (err: any) {
@@ -287,8 +340,8 @@ export const CardCustomerPage: React.FC = () => {
 
   const handleAdminUnblock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (unblockForm.adminKey.trim().length !== 8) {
-      notify('warning', 'Mã PUK quản trị phải gồm đúng 8 ký tự');
+    if (!/^\d{8}$/.test(unblockForm.adminKey.trim())) {
+      notify('warning', 'Mã PUK quản trị phải gồm đúng 8 chữ số');
       return;
     }
     const shouldResetPin = unblockForm.mode === 'RESET_PIN';
@@ -301,8 +354,9 @@ export const CardCustomerPage: React.FC = () => {
       const targetNewPin = shouldResetPin ? unblockForm.newPin.trim() : undefined;
       const res = await api.unblockPin(unblockForm.adminKey.trim(), targetNewPin);
       if (targetNewPin) {
-        setPinInput(targetNewPin);
+        setPinInput('');
       }
+      setUnblockForm({ ...unblockForm, newPin: '', adminKey: '' });
       await refreshReaderAndLogs(false);
       notify('success', res.message);
     } catch (err: any) {
@@ -322,8 +376,8 @@ export const CardCustomerPage: React.FC = () => {
 
   const handleTopUp = async (e: React.FormEvent, simulateFailure = false) => {
     e.preventDefault();
-    if (!Number.isFinite(topupAmount) || topupAmount < 10000 || topupAmount > 100000000) {
-      notify('warning', 'Số tiền nạp phải từ 10.000 ₫ đến 100.000.000 ₫');
+    if (!Number.isSafeInteger(topupAmount) || topupAmount < 2000 || topupAmount > 20000000) {
+      notify('warning', 'Số tiền nạp phải từ 2.000 ₫ đến 20.000.000 ₫');
       return;
     }
     setBusy(true);
@@ -356,16 +410,23 @@ export const CardCustomerPage: React.FC = () => {
     }
   };
 
-  const previewProfile = unlockedCard?.profile || {
-    cardId: reader?.publicPeek?.cardId || issueForm.cardId || 'PK-2026-0001',
-    fullName: unlockedCard ? unlockedCard.profile.fullName : issueForm.fullName,
-    balance: unlockedCard ? unlockedCard.profile.balance : issueForm.initialBalance,
-    points: unlockedCard ? unlockedCard.profile.points : Math.floor(issueForm.initialBalance / 10000),
-    expiryDate: issueForm.expiryDate,
-    tier: (reader?.publicPeek?.tier || issueForm.tier) as CardTierCode,
-    themeId: draftDesign.themeId,
-    crc16: '----',
-  };
+  const previewProfile =
+    activeTab === 'issue'
+      ? {
+          ...issueForm,
+          balance: issueForm.initialBalance,
+          points: Math.floor(issueForm.initialBalance / 10000),
+        }
+      : unlockedCard?.profile || {
+          cardId: reader?.publicPeek?.cardId || issueForm.cardId || 'PK-20261216-0001',
+          fullName: 'ParkSmart',
+          balance: 0,
+          points: 0,
+          expiryDate: issueForm.expiryDate,
+          tier: (reader?.publicPeek?.tier || issueForm.tier) as CardTierCode,
+          themeId: draftDesign.themeId,
+          crc16: '----',
+        };
 
   const activeTierMeta = TIER_MULTIPLIER[previewProfile.tier || 1] || TIER_MULTIPLIER[1];
   const estimatedBonusPoints = Math.round(Math.floor((topupAmount || 0) / 10000) * 5 * activeTierMeta.mult);
@@ -452,7 +513,11 @@ export const CardCustomerPage: React.FC = () => {
           <div className="lg:col-span-5 space-y-5">
             <SmartCardVisual
               profile={previewProfile}
-              design={draftDesign}
+              design={{
+                ...draftDesign,
+                avatarDataUrl: draftDesign.avatarDataUrl ?? (activeTab === 'issue' ? selected :
+                  portrait?.cardId === cardId && portrait?.integrityOk ? portrait.avatar : null),
+              }}
               onImagePositionDrag={(posX, posY) =>
                 setDraftDesign((d) => ({
                   ...d,
@@ -629,7 +694,7 @@ export const CardCustomerPage: React.FC = () => {
                           value={pinInput}
                           onChange={(e) => setPinInput(e.target.value)}
                           leftIcon={<KeyRound className="w-4 h-4" />}
-                          hint="Thẻ mẫu mặc định dùng 123456."
+                          hint="Nhập PIN hiện tại của chủ thẻ."
                           className="font-mono"
                         />
                       </div>
@@ -767,6 +832,71 @@ export const CardCustomerPage: React.FC = () => {
                     </form>
                   </Panel>
                 )}
+                {cardId && (portrait || isAdmin) && (
+                  <Panel title="Chân dung trên thẻ">
+                    {portrait && (
+                      <p className="text-sm mb-3">
+                        {portrait.integrityOk ? 'SHA-256 khớp với hồ sơ' : 'Cảnh báo ảnh không khớp'} ·{' '}
+                        {portrait.length} byte · {portrait.chunks} gói
+                      </p>
+                    )}
+                    {isAdmin && (
+                      <div className="space-y-3">
+                        <AvatarUploader value={selected} onChange={setSelected} />
+                        <Button
+                          disabled={!selected || busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              const result = await api.saveAvatar(selected);
+                              setPortrait(result.data);
+                              setSelected('');
+                              await refreshReaderAndLogs(false);
+                              notify('success', 'Đã cập nhật ảnh trên thẻ');
+                            } catch (e) {
+                              notify('error', (e as Error).message);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Ghi ảnh lên thẻ
+                        </Button>
+                      </div>
+                    )}
+                  </Panel>
+                )}
+                {!isAdmin && unlockedId && (
+                  <Panel title="Lịch sử giao dịch">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm text-left">
+                        <thead>
+                          <tr>
+                            <th>Thời gian</th>
+                            <th>Giao dịch</th>
+                            <th className="text-right">Thay đổi</th>
+                            <th className="text-right">Số dư</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {history.map((t) => (
+                            <tr key={t.id} className="border-t border-line">
+                              <td className="py-3 pr-3 text-xs">
+                                {new Date(t.createdAt).toLocaleString('vi-VN')}
+                              </td>
+                              <td>{t.gameName || t.giftName || t.reason}</td>
+                              <td className="text-right">
+                                {t.amountDelta.toLocaleString('vi-VN')} ₫<br />
+                                {t.pointsDelta} điểm
+                              </td>
+                              <td className="text-right">{t.balanceAfter.toLocaleString('vi-VN')} ₫</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Panel>
+                )}
               </>
             )}
 
@@ -776,7 +906,7 @@ export const CardCustomerPage: React.FC = () => {
                 description="Khởi tạo PIN, sinh cặp khoá RSA-1024 trên chip và ghi hồ sơ 128 byte đầu tiên."
                 icon={<CreditCard className="w-5 h-5" />}
                 iconTone="indigo"
-                actions={
+                actions={reader?.mode === 'mock' && (
                   <Button
                     size="sm"
                     onClick={() => {
@@ -787,9 +917,13 @@ export const CardCustomerPage: React.FC = () => {
                   >
                     Lấy phôi thẻ trắng
                   </Button>
-                }
+                )}
               >
                 <form noValidate onSubmit={handleIssueCard} className="space-y-6">
+                  <AvatarUploader value={selected} onChange={setSelected} />
+                  <p className="text-sm text-slate-500">
+                    Chân dung được mã hoá trên chip. Bạn có thể chọn ảnh riêng cho mặt thẻ bên dưới.
+                  </p>
                   <CardPhotoUploader
                     label="Hình ảnh trên mặt thẻ (vị trí tự chọn hoặc bao trùm cả thẻ)"
                     value={draftDesign.avatarDataUrl}
@@ -806,14 +940,10 @@ export const CardCustomerPage: React.FC = () => {
                     <Field
                       label="Mã định danh thẻ"
                       maxLength={16}
-                      placeholder="PK-2026-0005"
+                      readOnly
                       value={issueForm.cardId}
-                      onChange={(e) => {
-                        setIssueForm({ ...issueForm, cardId: e.target.value.toUpperCase() });
-                        if (issueErrors.cardId) setIssueErrors({ ...issueErrors, cardId: undefined });
-                      }}
                       error={issueErrors.cardId}
-                      hint="Để trống hệ thống sẽ tự sinh mã."
+                      hint="Hệ thống tạo mã khi phát hành."
                       className="font-mono"
                     />
                     <Field
@@ -906,42 +1036,18 @@ export const CardCustomerPage: React.FC = () => {
                       maxLength={8}
                       leftIcon={<KeyRound className="w-4 h-4" />}
                       value={issueForm.pin}
-                      onChange={(e) => {
-                        setIssueForm({ ...issueForm, pin: e.target.value });
-                        if (issueErrors.pin) setIssueErrors({ ...issueErrors, pin: undefined });
-                      }}
-                      error={issueErrors.pin}
-                      hint="4 đến 8 chữ số."
+                      readOnly
+                      hint="Chủ thẻ cần đổi PIN khi đăng nhập lần đầu."
                       className="font-mono"
                     />
                   </div>
 
                   {cardStatus?.pinInitialized && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-200 bg-amber-50/70">
-                      <label className="flex items-center gap-2.5 text-sm font-medium text-amber-950">
-                        <input
-                          type="checkbox"
-                          checked={issueForm.overwriteExisting}
-                          onChange={(e) => setIssueForm({ ...issueForm, overwriteExisting: e.target.checked })}
-                          className="w-4 h-4 accent-indigo-600 rounded"
-                        />
-                        Phôi đang cắm đã có dữ liệu — Cho phép cấp đè bằng mã PUK quản trị
-                      </label>
-                      {issueForm.overwriteExisting && (
-                        <input
-                          type="password"
-                          aria-label="Khoá quản trị"
-                          maxLength={8}
-                          value={issueForm.adminKey}
-                          onChange={(e) => setIssueForm({ ...issueForm, adminKey: e.target.value })}
-                          className="field-input w-40 font-mono bg-white"
-                        />
-                      )}
-                    </div>
+                    <p className="text-sm text-amber-700">Hãy chọn phôi trắng trước khi phát hành.</p>
                   )}
 
                   <div className="flex justify-end pt-4 border-t border-slate-100">
-                    <Button type="submit" variant="primary" loading={busy} icon={<CreditCard className="w-4 h-4" />}>
+                    <Button type="submit" variant="primary" loading={busy} disabled={cardStatus?.pinInitialized || !reader?.cardPresent} icon={<CreditCard className="w-4 h-4" />}>
                       Phát hành & Ghi thẻ
                     </Button>
                   </div>
@@ -1102,7 +1208,7 @@ export const CardCustomerPage: React.FC = () => {
                           leftIcon={<Lock className="w-4 h-4" />}
                           value={unblockForm.adminKey}
                           onChange={(e) => setUnblockForm({ ...unblockForm, adminKey: e.target.value })}
-                          hint="Đúng 8 ký tự (mặc định: 99999999)."
+                          hint="Nhập 8 chữ số PUK."
                           className="font-mono"
                         />
                         {unblockForm.mode === 'RESET_PIN' && (
@@ -1133,7 +1239,26 @@ export const CardCustomerPage: React.FC = () => {
               </>
             )}
 
-            {activeTab === 'topup' && (
+            {activeTab === 'topup' && isAdmin && (
+              <div className="flex gap-2">
+                <Button variant={!counter ? 'primary' : 'secondary'} onClick={() => setCounter(false)}>
+                  VietQR
+                </Button>
+                <Button variant={counter ? 'primary' : 'secondary'} onClick={() => setCounter(true)}>
+                  Nạp tại quầy
+                </Button>
+              </div>
+            )}
+            {activeTab === 'topup' &&
+              (!counter || !isAdmin) &&
+              (unlockedId && unlockedId === cardId ? (
+                <VietQrTopupPanel key={cardId} cardId={unlockedId} />
+              ) : (
+                <Panel title="Nạp VietQR">
+                  <Button onClick={() => setActiveTab('lookup')}>Mở hồ sơ bằng PIN</Button>
+                </Panel>
+              ))}
+            {activeTab === 'topup' && isAdmin && counter && (
               <Panel
                 title="Nạp tiền vào ví điện tử trên thẻ"
                 description="Ghi tăng số dư trực tiếp vào vùng nhớ EEPROM trên thẻ và tự động cộng điểm thưởng theo hạng thẻ."
@@ -1175,12 +1300,13 @@ export const CardCustomerPage: React.FC = () => {
                     <Field
                       label="Số tiền nạp tuỳ chỉnh (₫)"
                       type="number"
-                      min={10000}
-                      step={10000}
+                      min={2000}
+                      max={20000000}
+                      step={1}
                       leftIcon={<Wallet className="w-4 h-4" />}
                       value={topupAmount}
                       onChange={(e) => setTopupAmount(Number(e.target.value))}
-                      hint="Tối thiểu 10.000 ₫."
+                      hint="Từ 2.000 ₫ đến 20.000.000 ₫."
                       className="tabular font-semibold"
                     />
                     {!cardStatus?.pinValidated && (
@@ -1234,6 +1360,7 @@ export const CardCustomerPage: React.FC = () => {
                 </form>
               </Panel>
             )}
+            {activeTab === 'topup' && isAdmin && <PaymentOrdersPanel txCounter={unlockedCard?.profile.txCounter} />}
           </div>
         </div>
       )}

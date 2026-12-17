@@ -6,11 +6,33 @@ const auth_middleware_1 = require("../middleware/auth.middleware");
 const pcscBridge_1 = require("../smartcard/pcscBridge");
 const card_service_1 = require("../services/card.service");
 const router = (0, express_1.Router)();
+function deckFor(req) {
+    const deck = pcscBridge_1.pcscBridge.getDeckOverview();
+    const session = (0, auth_middleware_1.verifySessionToken)(req.headers.authorization?.replace(/^Bearer /, '') || '');
+    if (session?.role !== 'ADMIN') {
+        deck.slots = deck.slots.map((s) => ({ ...s, fullName: '', balance: 0, points: 0 }));
+    }
+    return deck;
+}
+let lastSeen = '';
 // 1. Trạng thái đầu đọc PC/SC JAVACOS & thẻ đang cắm
 router.get('/reader-status', async (req, res, next) => {
     try {
         const verbose = req.query.verbose === '1';
-        const snapshot = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(!verbose);
+        let snapshot = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(!verbose);
+        const id = snapshot.publicPeek?.cardId;
+        const seen = id ? [snapshot.mode, snapshot.atr, id].join('/') : '';
+        if (id && seen !== lastSeen) {
+            try {
+                await card_service_1.cardService.assertCardAuthenticRsa('CONNECT', { cardId: id });
+                snapshot = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot();
+            }
+            catch (error) {
+                snapshot = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot();
+                snapshot.lastError = error.message;
+            }
+        }
+        lastSeen = seen;
         res.json({ ok: true, data: snapshot });
     }
     catch (err) {
@@ -26,32 +48,15 @@ router.post('/mode', async (req, res, next) => {
             return;
         }
         pcscBridge_1.pcscBridge.setMode(mode);
-        if (mode === 'pcsc') {
-            const activeSlotId = pcscBridge_1.pcscBridge.getDeckOverview().activeSlotId;
-            if (activeSlotId) {
-                try {
-                    await pcscBridge_1.pcscBridge.insertSlot(activeSlotId);
-                }
-                catch {
-                    // Ignore if JCIDE simulator is not connected
-                }
-            }
-        }
         const snapshot = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(false);
-        if (snapshot.cardPresent && snapshot.cardStatus?.rsaReady && snapshot.publicPeek?.cardId) {
-            try {
-                await card_service_1.cardService.registerCurrentCardPublicKey(snapshot.publicPeek.cardId);
-            }
-            catch {
-                // Ignore if card blank
-            }
-        }
+        if (snapshot.cardStatus?.dataInitialized)
+            await card_service_1.cardService.assertCardAuthenticRsa('CONNECT');
         res.json({
             ok: true,
             message: mode === 'pcsc'
                 ? 'Đã chuyển sang chế độ PC/SC thật (Kết nối JCIDE JAVACOS Virtual Reader).'
                 : 'Đã chuyển sang chế độ Mock Simulator (Đồng bộ CSDL SQLite).',
-            data: snapshot,
+            data: await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(),
         });
     }
     catch (err) {
@@ -60,7 +65,10 @@ router.post('/mode', async (req, res, next) => {
 });
 router.post('/connect', async (_req, res, next) => {
     try {
-        const data = await card_service_1.cardService.selectAppletExplicit();
+        const snapshot = await card_service_1.cardService.selectAppletExplicit();
+        if (snapshot.cardStatus?.dataInitialized)
+            await card_service_1.cardService.assertCardAuthenticRsa('CONNECT');
+        const data = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot();
         res.json({
             ok: true,
             message: 'Kết nối và SELECT Applet 112233445501 thành công!',
@@ -72,14 +80,16 @@ router.post('/connect', async (_req, res, next) => {
     }
 });
 // ======================== KHAY NHIỀU THẺ ẢO BỀN VỮNG VỚI SQLITE ========================
-router.get('/deck', (_req, res) => {
+router.get('/deck', (req, res) => {
     res.json({
         ok: true,
-        data: pcscBridge_1.pcscBridge.getDeckOverview(),
+        data: deckFor(req),
     });
 });
-router.post('/deck/create-blank', async (req, res, next) => {
+router.post('/deck/create-blank', (0, auth_middleware_1.requireRole)('ADMIN'), async (req, res, next) => {
     try {
+        if (pcscBridge_1.pcscBridge.getMode() !== 'mock')
+            throw new card_service_1.SmartCardError('Chỉ có thể thêm phôi vào khay ảo trong chế độ mock.', 409);
         const autoInsert = req.body?.autoInsert !== false;
         const slot = await pcscBridge_1.pcscBridge.createBlankSlot(autoInsert);
         const readerStatus = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(true);
@@ -90,7 +100,7 @@ router.post('/deck/create-blank', async (req, res, next) => {
                 : `Đã thêm ${slot.label} vào Khay Thẻ Ảo.`,
             data: {
                 slot,
-                deck: pcscBridge_1.pcscBridge.getDeckOverview(),
+                deck: deckFor(req),
                 readerStatus,
             },
         });
@@ -101,26 +111,18 @@ router.post('/deck/create-blank', async (req, res, next) => {
 });
 router.post('/deck/insert/:slotId', async (req, res, next) => {
     try {
-        const { slot, syncedToJcide } = await pcscBridge_1.pcscBridge.insertSlot(req.params.slotId);
-        // Tự động đồng bộ Public Key của con chip hiện hành (JCIDE hoặc Mock) vào CSDL cho thẻ vừa đút vào!
-        if (!slot.isBlank && slot.cardId) {
-            try {
-                await card_service_1.cardService.registerCurrentCardPublicKey(slot.cardId);
-            }
-            catch {
-                // Ignore if card has no RSA key yet
-            }
-        }
+        if (pcscBridge_1.pcscBridge.getMode() !== 'mock')
+            throw new card_service_1.SmartCardError('Khay ảo chỉ dùng trong chế độ mock.', 409);
+        const { slot } = await pcscBridge_1.pcscBridge.insertSlot(req.params.slotId);
+        if (!slot.isBlank)
+            await card_service_1.cardService.assertCardAuthenticRsa('CONNECT', { cardId: slot.cardId });
         const readerStatus = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(true);
-        const lockSuffix = slot.pinLocked ? ' (Thẻ đang bị khoá PIN · 0/3 lượt)' : '';
         res.json({
             ok: true,
-            message: syncedToJcide
-                ? `Đã đưa "${slot.fullName}" vào đầu đọc và đồng bộ với chip JCIDE${lockSuffix}.`
-                : `Đã đưa "${slot.fullName}" (${slot.slotId}) vào đầu đọc${lockSuffix}.`,
+            message: 'Đã chọn ' + slot.label + (slot.pinLocked ? ' (Thẻ đang bị khoá PIN · 0/3 lượt)' : ''),
             data: {
-                slot,
-                deck: pcscBridge_1.pcscBridge.getDeckOverview(),
+                slot: deckFor(req).slots.find((s) => s.slotId === slot.slotId),
+                deck: deckFor(req),
                 readerStatus,
             },
         });
@@ -129,7 +131,7 @@ router.post('/deck/insert/:slotId', async (req, res, next) => {
         next(err);
     }
 });
-router.post('/deck/eject', async (_req, res, next) => {
+router.post('/deck/eject', async (req, res, next) => {
     try {
         pcscBridge_1.pcscBridge.ejectActiveSlot();
         const readerStatus = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(true);
@@ -137,7 +139,7 @@ router.post('/deck/eject', async (_req, res, next) => {
             ok: true,
             message: 'Đã rút thẻ ra khỏi đầu đọc (Khe đọc trống).',
             data: {
-                deck: pcscBridge_1.pcscBridge.getDeckOverview(),
+                deck: deckFor(req),
                 readerStatus,
             },
         });
@@ -159,7 +161,7 @@ router.delete('/deck/:slotId', (0, auth_middleware_1.requireRole)('ADMIN'), asyn
             ok: true,
             message: `Đã gỡ phôi thẻ ${slotId} khỏi khay (Hồ sơ CSDL vẫn được lưu trữ).`,
             data: {
-                deck: pcscBridge_1.pcscBridge.getDeckOverview(),
+                deck: deckFor(req),
                 readerStatus,
             },
         });
@@ -186,6 +188,7 @@ router.post('/issue', (0, auth_middleware_1.requireRole)('ADMIN'), async (req, r
 router.get('/members', (0, auth_middleware_1.requireRole)('ADMIN'), async (_req, res, next) => {
     try {
         const members = await prisma_1.prisma.cardMember.findMany({
+            omit: { pinHistoryJson: true },
             orderBy: { updatedAt: 'desc' },
         });
         res.json({ ok: true, data: members });
@@ -197,8 +200,7 @@ router.get('/members', (0, auth_middleware_1.requireRole)('ADMIN'), async (_req,
 // 5. Kiểm tra đối chiếu đồng bộ Thẻ <-> SQLite
 router.get('/sync-status', auth_middleware_1.requireAuth, async (req, res, next) => {
     try {
-        const pin = typeof req.query.pin === 'string' ? req.query.pin : undefined;
-        const status = await card_service_1.cardService.getSyncStatusWithDb(pin);
+        const status = await card_service_1.cardService.getSyncStatusWithDb();
         res.json({ ok: true, data: status });
     }
     catch (err) {
@@ -218,7 +220,14 @@ router.post('/pin/verify', auth_middleware_1.requireAuth, async (req, res, next)
 router.post('/pin/change', auth_middleware_1.requireAuth, async (req, res, next) => {
     try {
         const result = await card_service_1.cardService.changePin(req.body?.oldPin, req.body?.newPin);
-        res.json(result);
+        const renewed = req.auth?.role === 'USER'
+            ? (0, auth_middleware_1.signSessionToken)({
+                ...req.auth,
+                mustChangePin: false,
+                displayName: (await card_service_1.cardService.readCardData()).profile.fullName,
+            })
+            : {};
+        res.json({ ...result, ...renewed });
     }
     catch (err) {
         next(err);
@@ -245,8 +254,7 @@ router.post('/pin/logout', auth_middleware_1.requireAuth, async (_req, res, next
 // 7. ĐỌC / GHI KHỐI 128-BYTE ĐỒNG BỘ NGUYÊN TỬ VỚI SQLITE
 router.get('/data', auth_middleware_1.requireAuth, async (req, res, next) => {
     try {
-        const pin = typeof req.query.pin === 'string' ? req.query.pin : undefined;
-        const data = await card_service_1.cardService.readCardData(pin);
+        const data = await card_service_1.cardService.readCardData();
         res.json({ ok: true, data });
     }
     catch (err) {
@@ -256,22 +264,14 @@ router.get('/data', auth_middleware_1.requireAuth, async (req, res, next) => {
 router.put('/data', auth_middleware_1.requireAuth, async (req, res, next) => {
     try {
         const { pin, ...rawUpdates } = req.body || {};
-        const safeUpdates = req.auth?.role === 'ADMIN'
-            ? rawUpdates
-            : {
-                phone: rawUpdates.phone,
-                birthDate: rawUpdates.birthDate,
-                identityNumber: rawUpdates.identityNumber,
-                gender: rawUpdates.gender,
-                themeId: rawUpdates.themeId,
-                design: rawUpdates.design,
-            };
-        Object.keys(safeUpdates).forEach((k) => {
-            if (safeUpdates[k] === undefined) {
-                delete safeUpdates[k];
-            }
-        });
-        const data = await card_service_1.cardService.updateCardProfile(safeUpdates, pin);
+        const personal = req.auth?.role === 'USER';
+        const allowed = ['phone', 'birthDate', 'identityNumber', 'gender', 'themeId', 'design'];
+        if (!personal)
+            allowed.push('fullName', 'tier', 'expiryDate', 'status');
+        if (Object.keys(rawUpdates).some((k) => !allowed.includes(k))) {
+            throw new card_service_1.SmartCardError('Không được sửa trường bảo vệ.', 403, { swHex: '6982' });
+        }
+        const data = await card_service_1.cardService.updateCardProfile(rawUpdates, pin, personal);
         res.json({
             ok: true,
             message: 'Đã ghi cập nhật nguyên tử lên cả EEPROM Thẻ và CSDL SQLite!',
@@ -283,7 +283,7 @@ router.put('/data', auth_middleware_1.requireAuth, async (req, res, next) => {
     }
 });
 // 8. NẠP TIỀN VÍ THẺ NGUYÊN TỬ (hỗ trợ simulateDbFailure cho ADMIN để demo Rollback bù trừ!)
-router.post('/topup', auth_middleware_1.requireAuth, async (req, res, next) => {
+router.post('/topup', (0, auth_middleware_1.requireRole)('ADMIN'), async (req, res, next) => {
     try {
         const simulateDbFailure = req.auth?.role === 'ADMIN' && Boolean(req.body?.simulateDbFailure);
         const result = await card_service_1.cardService.topUpBalance(req.body?.amount, req.body?.pin, simulateDbFailure);
@@ -425,5 +425,51 @@ router.get('/apdu/logs', (0, auth_middleware_1.requireRole)('ADMIN'), (req, res)
 router.delete('/apdu/logs', (0, auth_middleware_1.requireRole)('ADMIN'), (_req, res) => {
     pcscBridge_1.pcscBridge.clearLogs();
     res.json({ ok: true, message: 'Đã xóa lịch sử nhật ký APDU.' });
+});
+router.get('/next-id', (0, auth_middleware_1.requireRole)('ADMIN'), async (_req, res, next) => {
+    try {
+        res.json({ ok: true, data: await card_service_1.cardService.generateNextCardIdFromDb() });
+    }
+    catch (e) {
+        next(e);
+    }
+});
+router.get('/avatar', auth_middleware_1.requireAuth, async (req, res, next) => {
+    try {
+        res.json({ ok: true, data: await card_service_1.cardService.readAvatar(req.auth?.role === 'ADMIN') });
+    }
+    catch (e) {
+        next(e);
+    }
+});
+router.put('/avatar', (0, auth_middleware_1.requireRole)('ADMIN'), async (req, res, next) => {
+    try {
+        res.json({ ok: true, data: await card_service_1.cardService.updateAvatar(req.body.avatar) });
+    }
+    catch (e) {
+        next(e);
+    }
+});
+router.get('/crypto/avatar-eeprom', (0, auth_middleware_1.requireRole)('ADMIN'), async (_req, res, next) => {
+    try {
+        res.json({ ok: true, data: await card_service_1.cardService.inspectAvatar() });
+    }
+    catch (e) {
+        next(e);
+    }
+});
+router.get('/my-transactions', auth_middleware_1.requireAuth, async (_req, res, next) => {
+    try {
+        const cardId = await card_service_1.cardService.activeId();
+        const data = await prisma_1.prisma.cardTransaction.findMany({
+            where: { cardId },
+            orderBy: { createdAt: 'desc' },
+            take: 100,
+        });
+        res.json({ ok: true, data });
+    }
+    catch (e) {
+        next(e);
+    }
 });
 exports.default = router;

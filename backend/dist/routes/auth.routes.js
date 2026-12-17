@@ -1,9 +1,5 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-const node_crypto_1 = __importDefault(require("node:crypto"));
 const express_1 = require("express");
 const prisma_1 = require("../db/prisma");
 const seed_1 = require("../db/seed");
@@ -11,13 +7,6 @@ const auth_middleware_1 = require("../middleware/auth.middleware");
 const card_service_1 = require("../services/card.service");
 const pcscBridge_1 = require("../smartcard/pcscBridge");
 const router = (0, express_1.Router)();
-function safeStringEqual(a, b) {
-    const bufA = Buffer.from(a, 'utf8');
-    const bufB = Buffer.from(b, 'utf8');
-    if (bufA.length !== bufB.length)
-        return false;
-    return node_crypto_1.default.timingSafeEqual(bufA, bufB);
-}
 /**
  * 1. Đăng nhập cổng Quản trị viên (ADMIN) xác thực từ bảng AdminAccount trong SQLite
  */
@@ -28,8 +17,7 @@ router.post('/admin-login', async (req, res, next) => {
         const adminRecord = await prisma_1.prisma.adminAccount.findUnique({
             where: { username },
         });
-        const inputHash = (0, seed_1.hashAdminPassword)(password);
-        const validDb = adminRecord && safeStringEqual(inputHash, adminRecord.passwordHash);
+        const validDb = adminRecord && (0, seed_1.verifyAdminPassword)(password, adminRecord.passwordHash);
         if (!validDb) {
             res.status(401).json({
                 ok: false,
@@ -58,7 +46,7 @@ router.post('/admin-login', async (req, res, next) => {
  */
 router.post('/user-card-login', async (req, res, next) => {
     try {
-        const pin = String(req.body?.pin || '').trim();
+        const pin = req.body?.pin;
         const snap = await pcscBridge_1.pcscBridge.getReaderStatusSnapshot(true);
         if (!snap.cardPresent) {
             throw new card_service_1.SmartCardError(snap.lastError || 'Chưa phát hiện thẻ trên đầu đọc. Vui lòng đặt thẻ lên đầu đọc trước!', 400);
@@ -66,28 +54,25 @@ router.post('/user-card-login', async (req, res, next) => {
         if (!snap.cardStatus?.pinInitialized || !snap.cardStatus?.dataInitialized) {
             throw new card_service_1.SmartCardError('Thẻ này là thẻ trắng chưa phát hành dữ liệu. Vui lòng liên hệ Quầy Admin để phát hành thẻ!', 400);
         }
+        const rsaAuthReport = await card_service_1.cardService.assertCardAuthenticRsa("LOGIN");
         const verifyResult = await card_service_1.cardService.verifyPin(pin);
         const profile = verifyResult.cardData?.profile;
-        const cardId = profile?.cardId || snap.publicPeek?.cardId || 'UNKNOWN-CARD';
-        const fullName = profile?.fullName || 'Du Khách ParkSmart';
-        let rsaAuthReport = null;
-        if (verifyResult.cardStatus?.rsaReady) {
-            rsaAuthReport = await card_service_1.cardService.verifyCardAuthenticityRsa();
-            if (!rsaAuthReport.authentic) {
-                throw new card_service_1.SmartCardError(`Từ chối đăng nhập Kiosk: ${rsaAuthReport.verdictMessage}`, 403);
-            }
+        const cardId = rsaAuthReport.cardId;
+        if (cardId !== snap.publicPeek?.cardId || (profile && cardId !== profile.cardId)) {
+            await card_service_1.cardService.logoutPinSession();
+            throw new card_service_1.SmartCardError('Thẻ đã thay đổi khi đăng nhập.', 403);
         }
+        const fullName = profile?.fullName || 'Du Khách ParkSmart';
         const { token, session } = (0, auth_middleware_1.signSessionToken)({
             role: 'USER',
             subject: cardId,
+            mustChangePin: !!verifyResult.cardStatus?.mustChangePin,
             displayName: fullName,
             cardId,
         });
         res.json({
             ok: true,
-            message: rsaAuthReport
-                ? `Xin chào ${fullName}! Đã giải mã AES-128 & đối chứng RSA-1024 với CSDL SQLite thành công.`
-                : `Xin chào ${fullName}! Đăng nhập bằng Thẻ thông minh thành công.`,
+            message: session.mustChangePin ? 'Đổi PIN để mở hồ sơ.' : 'Đã xác thực thẻ và PIN.',
             token,
             session,
             cardStatus: verifyResult.cardStatus,

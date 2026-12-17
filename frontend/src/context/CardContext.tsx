@@ -21,6 +21,7 @@ interface CardContextValue {
   authSession: AuthSession | null;
   authInitializing: boolean;
   loginAsAdmin: (username: string, password: string) => Promise<void>;
+  finishFirstPin: (oldPin: string, newPin: string) => Promise<void>;
   loginAsUserCard: (pin: string) => Promise<void>;
   logoutSession: () => Promise<void>;
   reader: ReaderStatusSnapshot | null;
@@ -47,7 +48,7 @@ interface CardContextValue {
 }
 
 const DEFAULT_DESIGN: CardDesignConfig = {
-  cardId: 'PK-2026-0001',
+  cardId: 'PK-20261216-0001',
   themeId: 3,
   parkSubtitle: 'WONDERLAND RESORT & THEME PARK',
   customTagline: 'SMART ACCESS • E-WALLET • REWARDS',
@@ -93,7 +94,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setToasts((prev) => [{ id, type, title, detail }, ...prev.slice(0, 3)]);
       setTimeout(() => dismissToast(id), 5000);
     },
-    [dismissToast]
+    [dismissToast],
   );
 
   // Khôi phục phiên đăng nhập khi F5 trình duyệt
@@ -107,7 +108,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const meRes = await api.getMe();
         setAuthSession(meRes.session);
-        if (meRes.session.role === 'USER') {
+        if (meRes.session.role === 'USER' && !meRes.session.mustChangePin) {
           try {
             const dataRes = await api.readCardData();
             setUnlockedCard(dataRes.data);
@@ -132,14 +133,21 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const [statusRes, deckRes] = await Promise.all([
           api.getReaderStatus(verbose),
-          api.getCardDeck(),
+          authSession?.mustChangePin ? Promise.resolve(null) : api.getCardDeck(),
         ]);
         setBackendOnline(true);
+        const currentId = statusRes.data.publicPeek?.cardId;
+        if (authSession?.role === 'USER' && authSession.cardId !== currentId) {
+          setStoredToken(null);
+          setAuthSession(null);
+          setUnlockedCard(null);
+          setDrawerOpen(false);
+        }
         setReader(statusRes.data);
-        setCardDeck(deckRes.data);
+        if (deckRes) setCardDeck(deckRes.data);
 
         // Chỉ gọi API lấy nhật ký APDU khi đang đăng nhập với quyền ADMIN
-        if (authSession?.role === 'ADMIN') {
+        if (authSession?.role === 'ADMIN' && getStoredToken()) {
           const logsRes = await api.getApduLogs();
           setApduLogs(logsRes.data);
         } else {
@@ -153,7 +161,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setBackendOnline(false);
       }
     },
-    [authSession]
+    [authSession],
   );
 
   const insertDeckSlot = useCallback(
@@ -163,7 +171,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCardDeck(res.data.deck);
         setReader(res.data.readerStatus);
         setUnlockedCard(null);
-        if (authSession?.role === 'ADMIN') {
+        if (authSession?.role === 'ADMIN' && getStoredToken()) {
           const logs = await api.getApduLogs();
           setApduLogs(logs.data);
         }
@@ -172,7 +180,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notify('error', 'Không thể đút thẻ vào đầu đọc', err?.message);
       }
     },
-    [authSession, notify]
+    [authSession, notify],
   );
 
   const createBlankDeckSlot = useCallback(
@@ -189,7 +197,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notify('error', 'Không thể tạo phôi thẻ trắng mới', err?.message);
       }
     },
-    [notify]
+    [notify],
   );
 
   const ejectDeckSlot = useCallback(async () => {
@@ -216,7 +224,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notify('error', 'Không thể xóa phôi thẻ', err?.message);
       }
     },
-    [notify]
+    [notify],
   );
 
   const loginAsAdmin = useCallback(
@@ -228,7 +236,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const logsRes = await api.getApduLogs();
       setApduLogs(logsRes.data);
     },
-    [notify]
+    [notify],
   );
 
   const loginAsUserCard = useCallback(
@@ -236,14 +244,12 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await api.userCardLogin(pin);
       setStoredToken(res.token);
       setAuthSession(res.session);
-      if (res.cardData) {
-        setUnlockedCard(res.cardData);
-      }
+      setUnlockedCard(res.cardData);
       const statusRes = await api.getReaderStatus(false);
       setReader(statusRes.data);
       notify('success', res.message);
     },
-    [notify]
+    [notify],
   );
 
   const logoutSession = useCallback(async () => {
@@ -267,7 +273,7 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const res = await api.setCardMode(mode);
         setReader(res.data);
         setUnlockedCard(null);
-        if (authSession?.role === 'ADMIN') {
+        if (authSession?.role === 'ADMIN' && getStoredToken()) {
           const logs = await api.getApduLogs();
           setApduLogs(logs.data);
         }
@@ -276,16 +282,17 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notify('error', 'Không thể chuyển chế độ thẻ', err?.message);
       }
     },
-    [authSession, notify]
+    [authSession, notify],
   );
 
   useEffect(() => {
+    if (authInitializing) return;
     refreshReaderAndLogs(false);
     const timer = setInterval(() => {
       refreshReaderAndLogs(false);
     }, 3500);
     return () => clearInterval(timer);
-  }, [refreshReaderAndLogs]);
+  }, [authInitializing, refreshReaderAndLogs]);
 
   useEffect(() => {
     if (unlockedCard?.design) {
@@ -300,6 +307,14 @@ export const CardProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authInitializing,
         loginAsAdmin,
         loginAsUserCard,
+        finishFirstPin: async (oldPin, newPin) => {
+          const res = await api.changePin(oldPin, newPin);
+          if (!res.session || !res.token) throw new Error('Cần đăng nhập lại.');
+          setStoredToken(res.token);
+          setAuthSession(res.session);
+          const card = await api.readCardData();
+          setUnlockedCard(card.data);
+        },
         logoutSession,
         reader,
         cardDeck,

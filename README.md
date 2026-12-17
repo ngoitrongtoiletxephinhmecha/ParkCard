@@ -2,6 +2,8 @@
 
 Giải pháp tích hợp **Java Card 2.2.2 Applet (JCIDE)** + **Local PC/SC Backend Bridge (Node.js/TypeScript)** + **Web Frontend & 3D Card Studio (React/Vite/Tailwind)** phục vụ quản lý thẻ thông minh toàn diện tại khu vui chơi giải trí.
 
+[Hướng dẫn v3.0 cho JCIDE, mock, migration và VietQR](docs/DEMO_GUIDE_JCIDE.md) · [Đặc tả APDU](docs/APDU_SPECIFICATION.md)
+
 ## Cấu Trúc Monorepo
 
 ```text
@@ -15,11 +17,11 @@ project/
 │       │   ├── pcscBridge.ts                     # Kết nối Windows PC/SC (JAVACOS) & Hàng đợi APDU tuần tự
 │       │   ├── apduBuilder.ts                    # Đóng gói lệnh APDU & giải mã Status Word ISO 7816-4
 │       │   ├── cardCodec.ts                      # Mã hóa/Giải mã JSON <-> 128-Byte EEPROM + CRC-16
-│       │   ├── rsaVerifier.ts                    # Xác thực chữ ký RSA-1024 bằng node:crypto JWK (Sẵn sàng Mốc 2)
-│       │   └── mockCardSimulator.ts              # Giả lập thẻ ảo trong bộ nhớ khi CARD_MODE=mock
+│       │   ├── rsaVerifier.ts                    # Xác thực chữ ký RSA-1024 bằng node:crypto JWK
+│       │   └── mockCardSimulator.ts              # Mô phỏng applet và lưu trạng thái đã mã hóa
 │       ├── routes/                               # REST API cho 4 phân hệ nghiệp vụ
 │       ├── services/                             # Xử lý nghiệp vụ thẻ & kho dữ liệu mẫu
-│       ├── db/schema.prisma.example              # Khung CSDL SQLite/Prisma chuẩn bị sẵn cho Mốc 3
+│       ├── db/seed.ts                           # Khởi tạo dữ liệu cho backend/prisma/schema.prisma
 │       └── server.ts                             # Express Server chạy tại http://localhost:3001
 ├── frontend/
 │   └── src/
@@ -36,6 +38,11 @@ project/
 ```powershell
 # 1. Cài đặt dependencies cho toàn bộ workspace (chỉ cần chạy 1 lần)
 npm install
+
+# Nâng cấp SQLite từ main, tự bỏ qua nếu đã ở v3
+python backend/prisma/upgrade-v3.py
+npm --prefix backend run db:push
+npm --prefix backend run db:seed
 
 # 2. Chạy Backend Bridge tại http://localhost:3001
 npm run dev:backend

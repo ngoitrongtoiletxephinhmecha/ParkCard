@@ -16,13 +16,14 @@ const TIER_STRIPE: Record<number, { bar: string; pill: string }> = {
 };
 
 export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, compact = false }) => {
-  const { cardDeck, reader, insertDeckSlot, createBlankDeckSlot, ejectDeckSlot, deleteDeckSlot } =
+  const { authSession, cardDeck, reader, insertDeckSlot, createBlankDeckSlot, ejectDeckSlot, deleteDeckSlot } =
     useCardContext();
   const [busy, setBusy] = useState(false);
 
-  if (!cardDeck) return null;
+  if (!cardDeck || reader?.mode !== 'mock') return null;
+  const isAdmin = authSession?.role === 'ADMIN';
 
-  const canDelete = allowDelete && cardDeck.slots.length > 1;
+  const canDelete = isAdmin && allowDelete && cardDeck.slots.length > 1;
 
   const handleAction = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -53,7 +54,7 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
             </div>
             <p className="text-xs text-slate-500">
               Bấm chọn một thẻ để đưa vào đầu đọc
-              {reader?.mode === 'pcsc' ? ' · đồng bộ trực tiếp với chip JCIDE' : ''}
+
             </p>
           </div>
         </div>
@@ -69,7 +70,7 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
               Rút thẻ
             </Button>
           )}
-          <Button
+          {isAdmin && <Button
             size="sm"
             variant="secondary"
             disabled={busy}
@@ -77,7 +78,7 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
             icon={<Plus className="w-4 h-4 text-indigo-600" />}
           >
             Thêm phôi thẻ trắng
-          </Button>
+          </Button>}
         </div>
       </header>
 
@@ -160,7 +161,7 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
                       </div>
                     ) : (
                       <div>
-                        <div className="text-sm font-bold text-ink truncate">{slot.fullName}</div>
+                        <div className="text-sm font-bold text-ink truncate">{isAdmin ? slot.fullName : slot.label}</div>
                         <div className="mt-1 flex items-center justify-between gap-2 text-xs">
                           <span className="flex items-center gap-1.5 min-w-0 truncate">
                             <span className="font-mono text-slate-500">{slot.cardId}</span>
@@ -171,7 +172,7 @@ export const CardDeckBar: React.FC<CardDeckBarProps> = ({ allowDelete = false, c
                             </span>
                           </span>
                           <span className="font-bold text-emerald-700 tabular shrink-0">
-                            {slot.balance.toLocaleString('vi-VN')} ₫
+                            {isAdmin ? slot.balance.toLocaleString('vi-VN') + ' ₫' : '••••'}
                           </span>
                         </div>
                       </div>

@@ -6,6 +6,7 @@ export type GenderCode = 0 | 1 | 2;
 export type ParkZone = 'FAMILY' | 'ADVENTURE' | 'THRILL' | 'CYBER' | 'WATER' | 'VIP_ONLY';
 
 export interface AuthSession {
+  mustChangePin?: boolean;
   role: UserRole;
   subject: string;
   displayName: string;
@@ -14,6 +15,10 @@ export interface AuthSession {
 }
 
 export interface ParsedCardStatus {
+  mustChangePin: boolean;
+  adminValid: boolean;
+  pukTriesRemaining: number;
+  avatarInitialized: boolean;
   version: string;
   securityStage: number;
   pinInitialized: boolean;
@@ -76,6 +81,8 @@ export interface PublicCardPeek {
 }
 
 export interface ReaderStatusSnapshot {
+  lastRsaCheck?: RsaCheck;
+  rsaChecks?: RsaCheck[];
   mode: CardMode;
   driverName: string;
   pcscServiceRunning: boolean;
@@ -331,4 +338,40 @@ export interface GiftRedemptionLog {
   giftName: string;
   pointsSpent: number;
   pointsAfter: number;
+}
+
+export interface RsaCheck {
+  cardId: string;
+  checkpoint: string;
+  valid: boolean;
+  at: string;
+}
+export interface Portrait {
+  cardId: string;
+  avatar: string | null;
+  integrityOk: boolean;
+  length: number;
+  chunks: number;
+}
+export interface AvatarDump {
+  length: number;
+  chunks: number;
+  padded: number;
+  avatarIv: string;
+  ciphertextHex: string;
+}
+export interface PaymentOrder {
+  createdAt: string;
+  bankTxId: string | null;
+  cardId: string;
+  orderCode: string;
+  provider: string;
+  amount: number;
+  accountName: string;
+  accountNo: string;
+  bankCode: string;
+  transferContent: string;
+  expiresAt: string;
+  qrUrl: string;
+  status: 'PENDING' | 'PAID' | 'CREDITING' | 'CREDITED' | 'EXPIRED';
 }
